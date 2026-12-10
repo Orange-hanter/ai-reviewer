@@ -303,7 +303,7 @@ test('Graphify: омоним в нескольких файлах PR — зап�
   assert.equal(metrics.affected_nonempty, 1);
   assert.deepEqual(metrics.unresolved_symbols, []);
   assert.deepEqual(metrics.affected_files, ['app/boot.ts', 'app/index.ts']);
-  assert.match(blocks[0], /`register` → 2 dependents/);
+  assert.match(blocks[0], /`register` → 2 зависимостей/);
 });
 
 // Ревью #84: один id ответил «зависимых нет», другой не разрешился. «no_dependents» спрятал бы
