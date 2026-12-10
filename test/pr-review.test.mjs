@@ -1598,6 +1598,7 @@ test('usageEventFields: cached_tokens от провайдера или явна�
     prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, provider_omits: true,
   });
   assert.deepEqual(usageEventFields(null), {}, 'вызов без usage (сбой, DI-мок) — полей нет');
+  assert.deepEqual(usageEventFields({}), {}, 'usage без токенов — не «провайдер не отдаёт кэш»');
 });
 
 test('aggregateMetrics + formatMetricsReport: prompt cache hit % по callType', () => {
