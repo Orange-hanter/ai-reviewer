@@ -263,13 +263,121 @@ test('Graphify: омоним разрешается по файлу из PR — 
   assert.match(own.blocks[0], /web\/h\.py/);
 
   queries.length = 0;
-  const both = await client(['svc/a.py', 'svc/c.py']);
-  assert.deepEqual(queries, ['update'], 'оба омонима в PR — не угадываем');
-  assert.equal(both.metrics.skip_reasons.symbol_unresolved, 1);
-
-  queries.length = 0;
   await client(null);
   assert.deepEqual(queries, ['update'], 'без путей PR — прежнее поведение');
+});
+
+// PLAT-084: `register` объявлен в трёх файлах PR сразу. Все три узла изменены этим PR —
+// чужого seed среди них нет, поэтому спрашиваем по id каждого и объединяем зависимых.
+test('Graphify: омоним в нескольких файлах PR — запрос по id каждого, зависимые объединяются', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'svc_a_register', label: 'register()', source_file: 'svc/a.ts', community: 1 },
+      { id: 'svc_b_register', label: 'register()', source_file: 'svc/b.ts', community: 1 },
+      { id: 'svc_c_register', label: 'register()', source_file: 'svc/c.ts', community: 1 },
+    ],
+    links: [],
+  });
+  const queries = [];
+  const replies = {
+    register: "Ambiguous: 'register' matches 3 nodes in different files.\n",
+    svc_a_register: '- main() [calls] app/index.ts:L10\n',
+    svc_b_register: '- boot() [calls] app/boot.ts:L3\n- main() [calls] app/index.ts:L11\n',
+  };
+  const { blocks, metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => {
+      if (bin !== 'gf') return { stdout: 'abcdef12' };
+      queries.push(args[1]);
+      return { stdout: replies[args[1]] ?? 'No affected nodes found.\n' };
+    },
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '# Graph Report\n- Built from commit: `abcdef12`\n'),
+    access: async () => {},
+  }).buildBlastRadius(['register'], { changedPaths: ['svc/a.ts', 'svc/b.ts', 'svc/c.ts'] });
+
+  assert.deepEqual(queries, ['register', 'svc_a_register', 'svc_b_register', 'svc_c_register']);
+  assert.equal(metrics.symbols_resolved, 1);
+  assert.equal(metrics.affected_nonempty, 1);
+  assert.deepEqual(metrics.unresolved_symbols, []);
+  assert.deepEqual(metrics.affected_files, ['app/boot.ts', 'app/index.ts']);
+  assert.match(blocks[0], /`register` → 2 dependents/);
+});
+
+// Ревью #84: один id ответил «зависимых нет», другой не разрешился. «no_dependents» спрятал бы
+// неразрешённую копию омонима — символ остаётся symbol_unresolved с перечнем id.
+test('Graphify: омоним в PR — «зависимых нет» по одному id не прячет неразрешённый другой', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'svc_a_register', label: 'register()', source_file: 'svc/a.ts' },
+      { id: 'svc_b_register', label: 'register()', source_file: 'svc/b.ts' },
+    ],
+    links: [],
+  });
+  const replies = {
+    register: "Ambiguous: 'register' matches 2 nodes in different files.\n",
+    svc_a_register: 'No affected nodes found.\n',
+    svc_b_register: 'No unique node match for svc_b_register\n',
+  };
+  const { metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => ({ stdout: bin === 'gf' ? replies[args[1]] : 'abcdef12' }),
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '# Graph Report\n- Built from commit: `abcdef12`\n'),
+    access: async () => {},
+  }).buildBlastRadius(['register'], { changedPaths: ['svc/a.ts', 'svc/b.ts'] });
+
+  assert.equal(metrics.symbols_resolved, 0);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, 1);
+  assert.equal(metrics.skip_reasons.no_dependents, undefined);
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'register', kind: 'ambiguous', reply: 'no_unique_match', candidates: 2, in_pr: 2, retried_id: 'svc_a_register,svc_b_register' },
+  ]);
+});
+
+// PLAT-084: в PR правится Python-скрипт, которого в графе нет. Его `def merge` graphify
+// находит по имени в чужом файле (или говорит Ambiguous по подстроке): blast чужого узла
+// хуже пустого, а «не разрешён» прячет настоящую причину.
+test('Graphify: символ из файла PR вне графа — symbol_outside_graph, graphify не спрашиваем', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'tests_guard_merge', label: 'merge()', source_file: 'app/tests/guard.test.ts', community: 1 },
+      { id: 'svc_x_load', label: 'load()', source_file: 'svc/x.ts', community: 1 },
+    ],
+    links: [],
+  });
+  const files = {
+    'graph.json': graphJson,
+    'GRAPH_REPORT.md': '# Graph Report\n- Built from commit: `abcdef12`\n',
+    'ops/render.py': 'import re\n\ndef merge(fname, name):\n    pass\n',
+  };
+  const queries = [];
+  const { blocks, metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => {
+      if (bin !== 'gf') return { stdout: 'abcdef12' };
+      queries.push(args[1]);
+      return { stdout: args[1] === 'merge' ? '- caller() [calls] app/tests/guard.test.ts:L5\n' : 'No affected nodes found.\n' };
+    },
+    readFile: async (path) => { if (path in files) return files[path]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    access: async () => {},
+  }).buildBlastRadius(['merge', 'reexported'], { changedPaths: ['ops/render.py', 'svc/x.ts', 'README.md'] });
+
+  assert.deepEqual(queries, ['reexported'], 'merge не спрашиваем; символ, не объявленный в файле вне графа, — как раньше');
+  assert.equal(blocks.length, 0, 'blast чужого merge() в отчёт не попадает');
+  assert.equal(metrics.symbols_resolved, 1);
+  assert.equal(metrics.skip_reasons.symbol_outside_graph, 1);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, undefined);
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'merge', kind: 'outside_graph', reply: null, candidates: 1, in_pr: 0, files: ['ops/render.py'] },
+  ]);
 });
 
 test('findNamespaceCalls: вызов через namespace-импорт и require, а не через чужой алиас (BLV-009)', () => {
@@ -2253,10 +2361,11 @@ test('Graphify: unresolved_symbols различает омоним вне PR и 
     readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '- Built from commit: `12345678`\n'),
     access: async () => {},
   });
-  // два омонима в файлах PR — разрешение по файлу неоднозначно, символ остаётся неразрешённым
+  // два омонима в файлах PR — спрашиваем по id обоих; graphify отверг оба — символ не разрешён,
+  // в записи — оба id и ответ на последний
   const { metrics } = await client.buildBlastRadius(['round2', 'ghostField', 'loneSym'], { changedPaths: ['app/a.ts', 'app/b.ts'] });
   assert.deepEqual(metrics.unresolved_symbols, [
-    { symbol: 'round2', kind: 'ambiguous', reply: 'no_unique_match', candidates: 3, in_pr: 2 },
+    { symbol: 'round2', kind: 'ambiguous', reply: 'no_node', candidates: 3, in_pr: 2, retried_id: 'a_round2,b_round2' },
     { symbol: 'ghostField', kind: 'not_found', reply: 'no_node', candidates: 0, in_pr: 0 },
     // узел в индексе один, а graphify ответил «нет узла» — kind по индексу, reply по CLI
     { symbol: 'loneSym', kind: 'unique_in_index', reply: 'no_node', candidates: 1, in_pr: 0 },
@@ -2286,6 +2395,9 @@ test('Graphify ≥ 0.9.111: «Ambiguous:» и «No unique node match» с нен
     if (bin === 'git') return { stdout: '12345678\n' };
     if (args[1] === 'auditAndPublish' || args[1] === 'round2') throw ambiguous(args[1]);
     if (args[1] === 'a_audit') return { stdout: 'Affected nodes for auditAndPublish()\n- caller [calls] app/c.ts:L7\n' };
+    // второй омоним в PR падает — ответ по первому не теряется
+    if (args[1] === 'b_audit') throw fail(1, 'Traceback (most recent call last):\n  boom\n');
+    if (args[1] === 'a_round2' || args[1] === 'b_round2') throw fail(4, `No unique node match for ${args[1]}\n`);
     if (args[1] === 'ghostField') throw fail(4, 'No unique node match for ghostField\n');
     if (args[1] === 'slowSym') {
       throw Object.assign(fail(143, 'No unique node match for slowSym\n'), { killed: true, signal: 'SIGTERM' });
@@ -2303,13 +2415,13 @@ test('Graphify ≥ 0.9.111: «Ambiguous:» и «No unique node match» с нен
   const byPr = await client.buildBlastRadius(['auditAndPublish'], { changedPaths: ['app/a.ts'] });
   assert.equal(byPr.blocks.length, 1, 'омоним с одним узлом в PR — повтор по id');
   assert.ok(byPr.blocks[0].includes('@ app/c.ts:7'), byPr.blocks[0]);
-  assert.deepEqual(blocks, []);
+  assert.equal(blocks.length, 1, 'оба омонима в PR — повтор по id каждого');
+  assert.ok(blocks[0].includes('@ app/c.ts:7'), blocks[0]);
   assert.deepEqual(metrics.unresolved_symbols, [
-    { symbol: 'auditAndPublish', kind: 'ambiguous', reply: 'ambiguous', candidates: 2, in_pr: 2 },
-    { symbol: 'round2', kind: 'ambiguous', reply: 'ambiguous', candidates: 2, in_pr: 2 },
+    { symbol: 'round2', kind: 'ambiguous', reply: 'no_unique_match', candidates: 2, in_pr: 2, retried_id: 'a_round2,b_round2' },
     { symbol: 'ghostField', kind: 'not_found', reply: 'no_unique_match', candidates: 0, in_pr: 0 },
   ]);
-  assert.equal(metrics.skip_reasons.symbol_unresolved, 3);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, 2);
   assert.equal(metrics.skip_reasons.graphify_error, 1, 'неизвестный ненулевой выход — по-прежнему сбой');
   assert.equal(metrics.skip_reasons.graphify_timeout, 1, 'убитый по таймауту — сбой, а не ответ');
   const report = JSON.stringify({ blocks, metrics });
