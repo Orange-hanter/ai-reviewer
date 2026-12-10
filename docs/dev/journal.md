@@ -4,7 +4,7 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-11-17
+last_updated: 2026-12-11
 audience: [next-session-agent, maintainers]
 ---
 
@@ -12,6 +12,18 @@ audience: [next-session-agent, maintainers]
 
 Живой лог решений и прогонов. Релизы по SemVer — в [CHANGELOG.md](../../CHANGELOG.md).
 Сессионные отчёты — в [log/](log/). RFC пишутся **до** кода; этот журнал — что случилось после.
+
+## 2026-12-11 — 0.8.3
+
+**Сделано:** хотфикс `v0.8.3` от `v0.8.2` (#84, PLAT-084 в Orakul). Остаток `symbol_unresolved`
+в Orakul (15 из 98 символов за 27 прогонов декабря) разобран по логам CI: 14 — функции
+Python-скрипта `ops/…/recovery-alerts-render.py`, которого нет в графе (graphify искал имя по
+подстроке, а `block` из того же файла получал blast чужого TS-узла), 1 — `register` в трёх
+файлах PR. Символ из файла вне графа теперь `symbol_outside_graph` без запроса к graphify;
+омоним в нескольких файлах PR — запрос по id каждого. Живой прогон на графе Orakul: #1023 —
+3× `symbol_outside_graph` без чужого blast, #933 — `register` разрешён.
+
+**Почему хотфикс:** та же причина, что у 0.8.2 — RFC 22 в `main` ждёт gold A/B.
 
 ## 2026-11-17 — 0.8.2
 
