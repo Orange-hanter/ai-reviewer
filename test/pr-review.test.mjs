@@ -306,6 +306,39 @@ test('Graphify: омоним в нескольких файлах PR — зап�
   assert.match(blocks[0], /`register` → 2 dependents/);
 });
 
+// Ревью #84: один id ответил «зависимых нет», другой не разрешился. «no_dependents» спрятал бы
+// неразрешённую копию омонима — символ остаётся symbol_unresolved с перечнем id.
+test('Graphify: омоним в PR — «зависимых нет» по одному id не прячет неразрешённый другой', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'svc_a_register', label: 'register()', source_file: 'svc/a.ts' },
+      { id: 'svc_b_register', label: 'register()', source_file: 'svc/b.ts' },
+    ],
+    links: [],
+  });
+  const replies = {
+    register: "Ambiguous: 'register' matches 2 nodes in different files.\n",
+    svc_a_register: 'No affected nodes found.\n',
+    svc_b_register: 'No unique node match for svc_b_register\n',
+  };
+  const { metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => ({ stdout: bin === 'gf' ? replies[args[1]] : 'abcdef12' }),
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '# Graph Report\n- Built from commit: `abcdef12`\n'),
+    access: async () => {},
+  }).buildBlastRadius(['register'], { changedPaths: ['svc/a.ts', 'svc/b.ts'] });
+
+  assert.equal(metrics.symbols_resolved, 0);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, 1);
+  assert.equal(metrics.skip_reasons.no_dependents, undefined);
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'register', kind: 'ambiguous', reply: 'no_unique_match', candidates: 2, in_pr: 2, retried_id: 'svc_a_register,svc_b_register' },
+  ]);
+});
+
 // PLAT-084: в PR правится Python-скрипт, которого в графе нет. Его `def merge` graphify
 // находит по имени в чужом файле (или говорит Ambiguous по подстроке): blast чужого узла
 // хуже пустого, а «не разрешён» прячет настоящую причину.
