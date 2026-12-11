@@ -10,13 +10,6 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
-- feat: телеметрия prompt cache (AIR-006 в Orakul). Нормализация usage (JS и Rust) берёт
-  `cached_tokens` из ответа провайдера: `prompt_tokens_details.cached_tokens` (OpenAI,
-  OpenRouter), `prompt_cache_hit_tokens` (DeepSeek), `cache_read_input_tokens` (Anthropic).
-  Каждое событие `llm_call` с usage несёт `cached_tokens` либо `provider_omits: true` —
-  иначе 0% hit не отличить от «провайдер не сказал». `aggregateMetrics` копит `llm.cache`
-  по `callType`, отчёт метрик печатает строку `Prompt cache (hit % prompt-токенов)`.
-
 - fix: пониженная находка не блокирует merge при любом `REVIEW_BLOCK_ON` (RFC 23). verifier
   и refutation понижают в minor/nit, и с minor в `REVIEW_BLOCK_ON` понижение блок не
   снимало — гейт игнорировал вердикт судьи. Теперь находка с `verifierStatus: downgraded`
@@ -40,6 +33,18 @@ last_updated: 2026-11-17
   английские альтернативы. Обвязка sticky-комментария остаётся русской. Первый прогон после
   обновления один раз покажет перенесённые находки как «новые + снятые»: ключ находки
   строится из заголовка.
+## 0.8.4 — телеметрия prompt cache: cached_tokens в llm_call, hit % по callType — 2026-12-11
+
+Пин потребителя — `v0.8.4`. Хотфикс от `v0.8.3`: вошёл только #86. Unreleased из `main`
+(RFC 22, RFC 23, пороги в промптах) по-прежнему ждёт gold A/B.
+
+- feat: телеметрия prompt cache (AIR-006 в Orakul). Нормализация usage (JS и Rust) берёт
+  `cached_tokens` из ответа провайдера: `prompt_tokens_details.cached_tokens` (OpenAI,
+  OpenRouter), `prompt_cache_hit_tokens` (DeepSeek), `cache_read_input_tokens` (Anthropic).
+  Каждое событие `llm_call` с usage несёт `cached_tokens` либо `provider_omits: true` —
+  иначе 0% hit не отличить от «провайдер не сказал». `aggregateMetrics` копит `llm.cache`
+  по `callType`, отчёт метрик печатает строку `Prompt cache (hit % prompt-токенов)`.
+
 ## 0.8.3 — blast-radius: символ из файла вне графа, омоним в нескольких файлах PR — 2026-12-11
 
 Пин потребителя — `v0.8.3`. Хотфикс от `v0.8.2`: вошёл только #84. Unreleased из `main`
