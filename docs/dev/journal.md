@@ -13,6 +13,16 @@ audience: [next-session-agent, maintainers]
 Живой лог решений и прогонов. Релизы по SemVer — в [CHANGELOG.md](../../CHANGELOG.md).
 Сессионные отчёты — в [log/](log/). RFC пишутся **до** кода; этот журнал — что случилось после.
 
+## 2026-12-11 — 0.8.4
+
+**Сделано:** хотфикс `v0.8.4` от `v0.8.3` (#86, AIR-006 в Orakul). Нормализация usage
+(JS и Rust) теряла `cached_tokens`, хотя OpenRouter его отдаёт: «кэш почти не работает» было
+гипотезой, а не замером. Теперь `llm_call` несёт `cached_tokens` либо `provider_omits: true`,
+отчёт метрик — hit % prompt-токенов по `callType`. Self-review гоняет движок base-ветки,
+поэтому живые данные появляются только после мержа.
+
+**Почему хотфикс:** RFC 22 в `main` ждёт gold A/B.
+
 ## 2026-12-11 — 0.8.3
 
 **Сделано:** хотфикс `v0.8.3` от `v0.8.2` (#84, PLAT-084 в Orakul). Остаток `symbol_unresolved`
