@@ -10,6 +10,13 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
+- feat: телеметрия prompt cache (AIR-006 в Orakul). Нормализация usage (JS и Rust) берёт
+  `cached_tokens` из ответа провайдера: `prompt_tokens_details.cached_tokens` (OpenAI,
+  OpenRouter), `prompt_cache_hit_tokens` (DeepSeek), `cache_read_input_tokens` (Anthropic).
+  Каждое событие `llm_call` с usage несёт `cached_tokens` либо `provider_omits: true` —
+  иначе 0% hit не отличить от «провайдер не сказал». `aggregateMetrics` копит `llm.cache`
+  по `callType`, отчёт метрик печатает строку `Prompt cache (hit % prompt-токенов)`.
+
 - fix: пониженная находка не блокирует merge при любом `REVIEW_BLOCK_ON` (RFC 23). verifier
   и refutation понижают в minor/nit, и с minor в `REVIEW_BLOCK_ON` понижение блок не
   снимало — гейт игнорировал вердикт судьи. Теперь находка с `verifierStatus: downgraded`

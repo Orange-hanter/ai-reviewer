@@ -155,6 +155,10 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
     llm.insert("total_tokens".into(), json!(0));
     let mut by_model: Vec<(String, Value)> = Vec::new();
     let mut by_model_idx: HashMap<String, usize> = HashMap::new();
+    // Кэш префикса по callType (AIR-006): [reported, omitted, prompt_tokens, cached_tokens],
+    // порядок ключей — первое появление (как Map в JS).
+    let mut cache: Vec<(String, [f64; 4])> = Vec::new();
+    let mut cache_idx: HashMap<String, usize> = HashMap::new();
 
     let mut fp_filter_removed: f64 = 0.0;
 
@@ -279,6 +283,28 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
                         bump(entry, "ms", ms);
                     }
                 }
+                // `r.cached_tokens == null ? NaN : Number(r.cached_tokens)` из JS.
+                let cached = match r.get("cached_tokens") {
+                    None | Some(Value::Null) => f64::NAN,
+                    Some(v) => js_to_number(v).unwrap_or(f64::NAN),
+                };
+                let reported = cached.is_finite() && cached >= 0.0;
+                let omitted = matches!(r.get("provider_omits"), Some(Value::Bool(true)));
+                if reported || omitted {
+                    let ty = str_or(r.get("callType"), "?");
+                    let i = *cache_idx.entry(ty.clone()).or_insert_with(|| {
+                        cache.push((ty, [0.0; 4]));
+                        cache.len() - 1
+                    });
+                    let c = &mut cache[i].1;
+                    if reported {
+                        c[0] += 1.0;
+                        c[2] += num_or_zero(r.get("prompt_tokens"));
+                        c[3] += cached;
+                    } else {
+                        c[1] += 1.0;
+                    }
+                }
             }
             "fp_filter" => {
                 fp_filter_removed += num_or_zero(r.get("removed"));
@@ -365,6 +391,16 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
         by_model_obj.insert(k, v);
     }
     llm.insert("byModel".into(), Value::Object(by_model_obj));
+    let mut cache_obj = serde_json::Map::new();
+    for (k, c) in cache {
+        cache_obj.insert(k, json!({
+            "reported": num_json(c[0]),
+            "omitted": num_json(c[1]),
+            "prompt_tokens": num_json(c[2]),
+            "cached_tokens": num_json(c[3]),
+        }));
+    }
+    llm.insert("cache".into(), Value::Object(cache_obj));
 
     let stability = json!({
         "events": num_json(stability_events),
@@ -501,6 +537,34 @@ pub fn format_metrics_report(agg: Option<&Value>, source: &str) -> Result<String
             js_num_clean(num(llm.get("completion_tokens"))),
             js_num_clean(num(llm.get("total_tokens"))),
         ));
+    }
+    let cache = llm.get("cache").and_then(Value::as_object).cloned().unwrap_or_default();
+    if !cache.is_empty() {
+        let parts: Vec<String> = cache
+            .iter()
+            .map(|(ty, c)| {
+                let o = c.as_object().cloned().unwrap_or_default();
+                let reported = num(o.get("reported"));
+                let omitted = num(o.get("omitted"));
+                if reported != 0.0 {
+                    let tail = if omitted != 0.0 {
+                        format!("; не отдаёт: {}", js_num_clean(omitted))
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{} {} ({} вызов(ов){})",
+                        ty,
+                        pct(num(o.get("cached_tokens")), num(o.get("prompt_tokens"))),
+                        js_num_clean(reported),
+                        tail
+                    )
+                } else {
+                    format!("{} — (провайдер не отдаёт: {})", ty, js_num_clean(omitted))
+                }
+            })
+            .collect();
+        lines.push(format!("  Prompt cache (hit % prompt-токенов): {}", parts.join(", ")));
     }
     let by_model = llm.get("byModel").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut models: Vec<(String, f64, f64, f64)> = by_model

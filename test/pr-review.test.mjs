@@ -23,7 +23,7 @@ const {
   parseJsonl, aggregateMetrics, formatMetricsReport,
   parseDiffNewPath, parseDiffGitPath, unescapeGitPath, buildSummary, filterStalePriorFindings,
   filterFindingsFixedInDiff, findingFingerprint, createGraphifyClient, blastUnavailableReason, findNamespaceCalls, buildChangedFilesSection,
-  dedupeSameModelFindings, createCostTracker, formatCostStickyLine, scoreGoldCase, aggregateBenchmark,
+  dedupeSameModelFindings, createCostTracker, formatCostStickyLine, usageEventFields, scoreGoldCase, aggregateBenchmark,
   scoreFromRecord, locationMatches, DEFAULT_LOCATION_TOLERANCE,
   emitBlastRadiusFindings, resolveBlockers, normalizeFinding, setProfile, resetProfile,
   matchesKnownFalsePositive, redactSecretsForLog,
@@ -1586,6 +1586,44 @@ test('aggregateMetrics: sums llm_call token fields', () => {
   ]);
   assert.equal(agg.llm.total_tokens, 350);
   assert.equal(agg.llm.prompt_tokens, 300);
+});
+
+// AIR-006: без cached_tokens «кэш почти не работает» — гипотеза, а не измерение. Провайдер,
+// который поле не отдаёт, отмечается явно: иначе 0% hit не отличить от «нечего считать».
+test('usageEventFields: cached_tokens от провайдера или явная отметка provider_omits', () => {
+  assert.deepEqual(usageEventFields({ prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, cached_tokens: 64 }), {
+    prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, cached_tokens: 64,
+  });
+  assert.deepEqual(usageEventFields({ prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 }), {
+    prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, provider_omits: true,
+  });
+  assert.deepEqual(usageEventFields(null), {}, 'вызов без usage (сбой, DI-мок) — полей нет');
+  assert.deepEqual(usageEventFields({}), {}, 'usage без токенов — не «провайдер не отдаёт кэш»');
+});
+
+test('aggregateMetrics + formatMetricsReport: prompt cache hit % по callType', () => {
+  const agg = aggregateMetrics([
+    { type: 'llm_call', ok: true, callType: 'specialist', model: 'm1', prompt_tokens: 1000, cached_tokens: 600 },
+    { type: 'llm_call', ok: true, callType: 'specialist', model: 'm2', prompt_tokens: 1000, cached_tokens: 0 },
+    { type: 'llm_call', ok: true, callType: 'verifier', model: 'v', prompt_tokens: 500, provider_omits: true },
+    { type: 'llm_call', ok: true, callType: 'moa_aggregate', model: 'a', prompt_tokens: 800, cached_tokens: 200 },
+    { type: 'llm_call', ok: true, callType: 'moa_aggregate', model: 'a', prompt_tokens: 800, provider_omits: true },
+    { type: 'llm_call', ok: false, callType: 'specialist', model: 'm1' },
+  ]);
+  assert.deepEqual(agg.llm.cache, {
+    specialist: { reported: 2, omitted: 0, prompt_tokens: 2000, cached_tokens: 600 },
+    verifier: { reported: 0, omitted: 1, prompt_tokens: 0, cached_tokens: 0 },
+    moa_aggregate: { reported: 1, omitted: 1, prompt_tokens: 800, cached_tokens: 200 },
+  });
+  const report = formatMetricsReport(agg);
+  assert.ok(
+    report.includes('  Prompt cache (hit % prompt-токенов): specialist 30% (2 вызов(ов)), '
+      + 'verifier — (провайдер не отдаёт: 1), moa_aggregate 25% (1 вызов(ов); не отдаёт: 1)'),
+    report,
+  );
+  assert.ok(!formatMetricsReport(aggregateMetrics([
+    { type: 'llm_call', ok: true, callType: 'specialist', model: 'm1', duration_ms: 1 },
+  ])).includes('Prompt cache'), 'без usage — строки нет');
 });
 
 test('scoreGoldCase + aggregateBenchmark: title recall and wouldBlock', () => {
