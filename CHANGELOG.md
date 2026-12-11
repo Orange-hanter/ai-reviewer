@@ -10,6 +10,11 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
+## 0.8.4 — телеметрия prompt cache: cached_tokens в llm_call, hit % по callType — 2026-12-11
+
+Пин потребителя — `v0.8.4`. Хотфикс от `v0.8.3`: вошёл только #86. Unreleased из `main`
+(RFC 22, RFC 23, пороги в промптах) по-прежнему ждёт gold A/B.
+
 - feat: телеметрия prompt cache (AIR-006 в Orakul). Нормализация usage (JS и Rust) берёт
   `cached_tokens` из ответа провайдера: `prompt_tokens_details.cached_tokens` (OpenAI,
   OpenRouter), `prompt_cache_hit_tokens` (DeepSeek), `cache_read_input_tokens` (Anthropic).
