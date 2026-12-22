@@ -7,6 +7,7 @@ import { writeFile, readFile, rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { defaultRustBin } from '../lib/rust-bin.mjs';
 
@@ -1486,4 +1487,53 @@ test('createPromptBuilder(cfg): gate доходит до verifier\'а и схе�
 
   const plain = createPromptBuilder().buildMessages({ annotated: 'd', pr: { number: 1, title: 't' } })[0].content;
   assert.ok(plain.includes('Only critical/major findings at 0.8 or above'), 'без cfg — дефолт конфига');
+});
+
+/** Зависший бинарь (REL-001): настоящая заглушка на месте бинаря модуля. */
+async function withHungBin(mod, fn, body = 'exec sleep 60') {
+  const dir = await mkdtemp(join(tmpdir(), 'hung-bin-'));
+  const bin = join(dir, 'hung');
+  await writeFile(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const vars = { [`AI_REVIEWER_${mod}_BIN`]: bin, [`AI_REVIEWER_${mod}_FORCE_JS`]: undefined, AI_REVIEWER_RUST_TIMEOUT_MS: '1500' };
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const put = (o) => { for (const [k, v] of Object.entries(o)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+  put(vars);
+  try { return await fn(); } finally { put(saved); await rm(dir, { recursive: true, force: true }); }
+}
+
+test('pipeline: бинарь завис до ревью → fail-closed по REVIEW_LLM_REQUIRED, заметка в sticky', async () => {
+  const { code, calls } = await withHungBin('ROUTER', () => runPipeline({ diff: CODE_DIFF, reviews: [criticalReview] }));
+  assert.equal(code, 1);
+  assert.match(calls.upsertSticky.at(-1), /Ревью не завершено: rust-бинарь hung не ответил/);
+});
+
+test('pipeline: бинарь завис, REVIEW_LLM_REQUIRED=0 → обычный сбой движка (exit 0 в CLI)', async () => {
+  await assert.rejects(
+    withHungBin('ROUTER', () => runPipeline({ diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' } })),
+    (e) => e.rustTimeout === true,
+  );
+});
+
+test('pipeline: бинарь отчёта завис после найденного блокера → блок и при REVIEW_LLM_REQUIRED=0', async () => {
+  const { code } = await withHungBin('REPORT', () => runPipeline({
+    diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' },
+  }));
+  assert.equal(code, 1);
+});
+
+test('CLI: бинарь конфига завис → код выхода по REVIEW_LLM_REQUIRED', async (t) => {
+  const real = defaultRustBin('config');
+  if (!existsSync(real)) { t.skip('нет собранного бинаря config'); return; }
+  // Профиль и маркеры бинарь считает ещё при импорте модуля — виснет только загрузка конфига.
+  const body = `in=$(cat)\ncase "$in" in '{"op":"loadReviewConfig"'*) exec sleep 60;; *) printf '%s' "$in" | '${real}';; esac`;
+  await withHungBin('CONFIG', async () => {
+    const cli = fileURLToPath(new URL('../bin/pr-review.mjs', import.meta.url));
+    const run = (required) => spawnSync(process.execPath, [cli, '--dry-run'], {
+      encoding: 'utf8', timeout: 60_000, env: { ...process.env, REVIEW_LLM_REQUIRED: required },
+    });
+    const closed = run('1');
+    assert.equal(closed.status, 1);
+    assert.match(closed.stderr, /fail-closed \(REVIEW_LLM_REQUIRED\)/);
+    assert.equal(run('0').status, 0);
+  }, body);
 });

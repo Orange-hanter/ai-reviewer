@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { loadReviewConfig, parseCli } from './lib/config.mjs';
-import { createLogger, publicErrorLabel } from './lib/util.mjs';
+import { createLogger, envFlag, publicErrorLabel } from './lib/util.mjs';
 import { parseDiff, collectBlastSymbols, readChangedFiles, readOutsideFile, buildChunks, collectAddedPaths, collectDeletedPaths, splitDiffByParsedPath } from './lib/diff.mjs';
 import { createLlmClient } from './lib/llm.mjs';
 import { createCostTracker, efficiencyMetrics } from './lib/cost.mjs';
@@ -97,6 +97,14 @@ function buildBlastUnavailableSummary(reason) {
     + '<sub>Без графа гейт не видит callers вне диффа — merge заблокирован до LLM-ревью '
     + '(fail-closed, `REVIEW_BLAST_REQUIRED=1`). Проверьте шаг сборки графа (`graphify update`), '
     + '`GRAPH` и `GRAPHIFY_BIN`; осознанное ослабление — `REVIEW_BLAST_REQUIRED=0`. Детали — в логе CI job.</sub>';
+}
+
+/** Sticky при зависшем Rust-бинаре (REL-001). Чистый JS: рендер отчёта сам зовёт бинарь. */
+function buildRustTimeoutSummary(reason) {
+  return `${MARKERS.review}\n## 🤖 Авто код-ревью\n\n⛔ Ревью не завершено: ${reason}.\n\n`
+    + '<sub>Вердикта по этому коммиту нет — merge заблокирован (fail-closed). Перезапустите job; '
+    + 'таймаут — `AI_REVIEWER_RUST_TIMEOUT_MS`, осознанное ослабление — `REVIEW_LLM_REQUIRED=0`. '
+    + 'Детали — в логе CI job.</sub>';
 }
 
 /** Совместимость с тестовыми/custom Graphify-клиентами старого API, возвращавшими массив. */
@@ -554,6 +562,7 @@ export function createReviewPipeline(cfg, deps = {}) {
 
     const obs = createObservability(cfg, { log });
     let finalObs = { exitCode: 0 };
+    let knownBlockers = 0; // гейт уже решил — сбой после этого не снимает блок
 
     try {
       if (!oCfg.key) die('нет LLM API key (задайте LLM_API_KEY или OLLAMA_API_KEY)');
@@ -1084,6 +1093,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         // тоже уходит потребителю и тоже должен дедуплицироваться по коду, а не по заголовку.
         attachFingerprints(allFindings, files);
         const prescanBlockers = gateResolution.blockers;
+        knownBlockers = prescanBlockers.length;
         const fpRemoved = gateResolution.fpRemoved;
         if (fpRemoved.length) {
           log(`ложных находок отфильтровано: ${fpRemoved.length}`);
@@ -1244,6 +1254,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         }
       }
       const blockers = gateResolution.blockers;
+      knownBlockers = blockers.length;
       const fpRemoved = gateResolution.fpRemoved;
       const refutationStats = gateResolution.refutationStats;
       const verifierStats = gateResolution.verifierStats;
@@ -1416,6 +1427,18 @@ export function createReviewPipeline(cfg, deps = {}) {
         };
         return detailedResult(0, { wouldBlock: false, degraded: true, reason: e.message });
       }
+      // Зависший бинарь раньше держал job до таймаута раннера (красный check). Таймаут не должен
+      // превращать его в пропуск merge без ревью: исход — по тому же рычагу, что аутедж LLM.
+      if (e?.rustTimeout && (gate.llmRequired || knownBlockers > 0)) {
+        log(`${e.message} — fail-closed`);
+        finalObs = { exitCode: 1, wouldBlock: true, degraded: true, error: String(e.message).slice(0, 200) };
+        if (!dryRun && postCreds) {
+          try { await github.upsertSticky(buildRustTimeoutSummary(e.message)); } catch (err) {
+            log('заметку не запостили:', String(err?.message || err).slice(0, 200));
+          }
+        }
+        return detailedResult(1, { wouldBlock: true, degraded: true, reason: e.message });
+      }
       finalObs = {
         exitCode: 0,
         crashed: true,
@@ -1423,7 +1446,11 @@ export function createReviewPipeline(cfg, deps = {}) {
       };
       throw e;
     } finally {
-      await finishObs(obs, finalObs);
+      // Метрики пишет тот же слой бинарей: их таймаут не должен подменить готовый вердикт.
+      try { await finishObs(obs, finalObs); } catch (e) {
+        if (!e?.rustTimeout) throw e;
+        log('observability не записана:', e.message);
+      }
     }
   }
 
@@ -1432,7 +1459,14 @@ export function createReviewPipeline(cfg, deps = {}) {
 
 /** CLI: загрузка конфига и запуск. */
 export async function runReview(env = process.env, argv = process.argv.slice(2)) {
-  const cfg = loadReviewConfig(env, parseCli(argv));
+  let cfg;
+  try {
+    cfg = loadReviewConfig(env, parseCli(argv));
+  } catch (e) {
+    if (!e?.rustTimeout || !envFlag('REVIEW_LLM_REQUIRED', true, env)) throw e;
+    console.error('[pr-review]', `${e.message} — fail-closed (REVIEW_LLM_REQUIRED)`);
+    process.exit(1);
+  }
   const pipeline = createReviewPipeline(cfg);
   try {
     process.exit(await pipeline.run());
