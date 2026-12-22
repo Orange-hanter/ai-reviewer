@@ -10,6 +10,11 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
+- fix: у синхронных вызовов Rust-бинарей есть таймаут (REL-001). Прогон мог висеть часами:
+  бинарь ждал конца stdin, а event loop стоял в `execFileSync`. Все 24 обёртки зовут бинарь
+  через `execRustBin` (`lib/rust-bin.mjs`): 30 с (`AI_REVIEWER_RUST_TIMEOUT_MS`), один повтор с
+  записью в stderr, затем ошибка. На JS-копию таймаут не переводит.
+
 - fix: пониженная находка не блокирует merge при любом `REVIEW_BLOCK_ON` (RFC 23). verifier
   и refutation понижают в minor/nit, и с minor в `REVIEW_BLOCK_ON` понижение блок не
   снимало — гейт игнорировал вердикт судьи. Теперь находка с `verifierStatus: downgraded`
