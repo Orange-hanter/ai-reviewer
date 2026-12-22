@@ -88,3 +88,21 @@ test('rust-bin: синхронный вызов бинаря — только ч
     assert.ok(!/(execFileSync|spawnSync)\(bin\b/.test(readFileSync(join(ROOT, 'lib', f), 'utf8')), `lib/${f}`);
   }
 });
+
+test('resolveProfile: таймаут бинаря не подменяет профиль проекта дефолтным', async () => {
+  const { resolveProfile } = await import('../lib/profile.mjs');
+  const { bin } = stubBin('exec sleep 60');
+  const dir = mkdtempSync(join(tmpdir(), 'profile-hung-'));
+  writeFileSync(join(dir, '.ai-reviewer.json'), '{"name":"consumer"}');
+  const saved = { ...process.env };
+  process.env.AI_REVIEWER_CONFIG_BIN = bin;
+  process.env.AI_REVIEWER_RUST_TIMEOUT_MS = '300';
+  delete process.env.AI_REVIEWER_CONFIG_FORCE_JS;
+  try {
+    const timedOut = (e) => e.rustTimeout === true;
+    assert.throws(() => resolveProfile({}, { cwd: dir }), timedOut, 'автопоиск');
+    assert.throws(() => resolveProfile({ REVIEW_PROFILE: '.ai-reviewer.json' }, { cwd: dir }), timedOut, 'REVIEW_PROFILE');
+  } finally {
+    process.env = saved;
+  }
+});

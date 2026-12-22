@@ -1088,12 +1088,12 @@ export function createReviewPipeline(cfg, deps = {}) {
           findings: allFindings, changedPaths, gate, prescanCfg: cfg.prescan,
           patternsFile: cfg.feedback?.patternsFile, repoIndex, log,
         });
+        knownBlockers = gateResolution.blockers.length; // до любого следующего вызова бинаря
         allFindings = gateResolution.findings;
         // Отпечатки до экспорта: артефакт этой ветки (LLM-аутедж, находки только от prescan)
         // тоже уходит потребителю и тоже должен дедуплицироваться по коду, а не по заголовку.
         attachFingerprints(allFindings, files);
         const prescanBlockers = gateResolution.blockers;
-        knownBlockers = prescanBlockers.length;
         const fpRemoved = gateResolution.fpRemoved;
         if (fpRemoved.length) {
           log(`ложных находок отфильтровано: ${fpRemoved.length}`);
@@ -1237,6 +1237,7 @@ export function createReviewPipeline(cfg, deps = {}) {
           return { findings: currentFindings, refutationStats, verifierStats, verifierUnavailable };
         },
       });
+      knownBlockers = gateResolution.blockers.length; // до любого следующего вызова бинаря
       allFindings = gateResolution.findings;
       // Один расчёт отпечатков на прогон — до того, как набор разойдётся по футеру sticky,
       // Δ-блоку и артефакту экспорта: все трое обязаны показывать одну величину.
@@ -1254,7 +1255,6 @@ export function createReviewPipeline(cfg, deps = {}) {
         }
       }
       const blockers = gateResolution.blockers;
-      knownBlockers = blockers.length;
       const fpRemoved = gateResolution.fpRemoved;
       const refutationStats = gateResolution.refutationStats;
       const verifierStats = gateResolution.verifierStats;

@@ -1537,3 +1537,13 @@ test('CLI: бинарь конфига завис → код выхода по R
     assert.equal(run('0').status, 0);
   }, body);
 });
+
+test('pipeline: бинарь завис на отпечатках сразу после гейта → найденный блокер остаётся блоком', async (t) => {
+  const real = defaultRustBin('findings');
+  if (!existsSync(real)) { t.skip('нет собранного бинаря findings'); return; }
+  const body = `in=$(cat)\ncase "$in" in '{"op":"attachFingerprints"'*) exec sleep 60;; *) printf '%s' "$in" | '${real}';; esac`;
+  const { code } = await withHungBin('FINDINGS', () => runPipeline({
+    diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' },
+  }), body);
+  assert.equal(code, 1);
+});
