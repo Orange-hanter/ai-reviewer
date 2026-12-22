@@ -10,6 +10,13 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
+- fix: auto-triage узнаёт свои нити (REL-005). GraphQL отдаёт автора-бота без суффикса
+  (`github-actions`), allowlist записан в форме REST (`github-actions[bot]`), и все нити
+  пропускались как `untrusted_author`: auto-triage не закрыл ни одной. Пустой
+  `REVIEW_TRUSTED_AUTHORS=` теперь действует и здесь. Resolve идёт раньше ответа: при нехватке
+  прав в нити не остаётся ответа о закрытии. Для потребителя: нити движка начнут закрываться
+  сами; отключить — `REVIEW_AUTO_TRIAGE=0`.
+
 - fix: пониженная находка не блокирует merge при любом `REVIEW_BLOCK_ON` (RFC 23). verifier
   и refutation понижают в minor/nit, и с minor в `REVIEW_BLOCK_ON` понижение блок не
   снимало — гейт игнорировал вердикт судьи. Теперь находка с `verifierStatus: downgraded`
