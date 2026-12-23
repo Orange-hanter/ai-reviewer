@@ -306,7 +306,7 @@ const threadsPage = (author) => ({
   } } } },
 });
 
-async function triageOver(author, { trustedAuthors, failResolve = false } = {}) {
+async function triageOver(author, { trustedAuthors, failOp = null } = {}) {
   const calls = [];
   const stats = await withFetch(async (_url, opts) => {
     const { query } = JSON.parse(opts.body);
@@ -316,7 +316,7 @@ async function triageOver(author, { trustedAuthors, failResolve = false } = {}) 
     }
     const op = query.includes('resolveReviewThread') ? 'resolve' : 'reply';
     calls.push(op);
-    if (op === 'resolve' && failResolve) {
+    if (op === failOp) {
       return jsonRes({ errors: [{ message: 'Resource not accessible by integration' }] });
     }
     return jsonRes({ data: {} });
@@ -346,7 +346,13 @@ test('auto-triage: пустой allowlist (REVIEW_TRUSTED_AUTHORS=) — дове
 });
 
 test('auto-triage: resolve запрещён — ответ в нить не пишется', async () => {
-  const { stats, calls } = await triageOver({ __typename: 'Bot', login: 'github-actions' }, { failResolve: true });
+  const { stats, calls } = await triageOver({ __typename: 'Bot', login: 'github-actions' }, { failOp: 'resolve' });
   assert.deepEqual(stats, { resolved: 0, skipped: 0, errors: 1 });
   assert.deepEqual(calls, ['resolve']);
+});
+
+test('auto-triage: ответ не записался — нить закрыта и посчитана, ошибка тоже', async () => {
+  const { stats, calls } = await triageOver({ __typename: 'Bot', login: 'github-actions' }, { failOp: 'reply' });
+  assert.deepEqual(stats, { resolved: 1, skipped: 0, errors: 1 });
+  assert.deepEqual(calls, ['resolve', 'reply']);
 });
