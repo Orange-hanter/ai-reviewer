@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,6 +103,20 @@ async function isolatedPlugin({ engineRoot } = {}) {
 
 const PATH_NO_NODE = '/usr/bin:/bin';
 const HOME = process.env.HOME;
+
+/**
+ * PATH, в котором node нет наверняка: только утилиты лаунчера. `/usr/bin:/bin` этого не
+ * гарантирует — на Arch и Debian системный node лежит в /usr/bin.
+ */
+async function pathWithoutNode() {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-path-'));
+  for (const tool of ['dirname', 'head', 'tr']) {
+    const source = ['/usr/bin', '/bin'].map((d) => join(d, tool)).find((p) => existsSync(p));
+    assert.ok(source, `нет ${tool} в /usr/bin и /bin`);
+    await symlink(source, join(dir, tool));
+  }
+  return dir;
+}
 
 test('plugin.json: JSON Schema variables без required', async () => {
   const plugin = await readJson('.cursor-plugin/plugin.json');
@@ -313,7 +327,7 @@ test('fail-fast: нет node в PATH и fallbacks', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'mcp-home-'));
   const dir = await isolatedPlugin({ engineRoot: ROOT });
   const result = await spawnFailFast(join(dir, 'bin/review-mcp.sh'), [], {
-    PATH: PATH_NO_NODE,
+    PATH: await pathWithoutNode(),
     AI_REVIEWER_ROOT: '',
     REVIEW_MCP_ROOT: '',
     HOME: home,
