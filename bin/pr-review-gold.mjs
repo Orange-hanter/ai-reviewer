@@ -102,6 +102,7 @@ function footerFindings(text) {
  */
 async function caseTree(meta) {
   if (!meta?.source?.local || process.env.REVIEW_GOLD_CHECKOUT === '0') return null;
+  if (!/^[\w.-]+$/.test(meta.id)) throw new Error(`id кейса «${meta.id}» — не имя каталога`);
   const repo = localRepoPath(meta);
   // Вне репозитория ai-reviewer: внутри gitignored `.ai-review/` graphify наследует чужой
   // .gitignore и пропускает почти весь код (граф в 44 узла вместо 8 724).
@@ -134,18 +135,18 @@ async function caseTree(meta) {
 
 /**
  * Профиль проекта кейса — как в его CI: `.ai-reviewer.json` в корне или
- * `ops/ai-review/profile.json`. Нет файла — дефолтный профиль, а не профиль прошлого кейса:
- * профиль process-wide, и иначе кейсы разных проектов ревьюились бы с чужими правилами.
+ * `ops/ai-review/profile.json`. Нет файла — дефолтный профиль.
  */
 async function treeProfile(tree) {
   for (const name of [...PROFILE_FILENAMES, 'ops/ai-review/profile.json']) {
     try { await access(join(tree, name)); return join(tree, name); } catch { /* следующее */ }
   }
-  resetProfile();
   return null;
 }
 
 async function runCase(id) {
+  // Профиль process-wide: без сброса кейс получил бы правила проекта из прошлого кейса.
+  resetProfile();
   const dir = join(GOLD_DIR, id);
   const meta = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8'));
   const diff = await ensureCaseDiff(dir, meta, { cacheDir: CACHE_DIR });
@@ -228,8 +229,9 @@ const ids = (await readdir(GOLD_DIR, { withFileTypes: true }))
 if (onlyTag) {
   const tagged = [];
   for (const id of ids) {
-    const meta = JSON.parse(await readFile(join(GOLD_DIR, id, 'meta.json'), 'utf8').catch(() => '{}'));
-    if (meta.tags?.includes(onlyTag)) tagged.push(id);
+    // Нечитаемый meta.json не выбрасываем из выборки молча: runCase покажет его ошибкой.
+    const meta = await readFile(join(GOLD_DIR, id, 'meta.json'), 'utf8').then(JSON.parse).catch(() => null);
+    if (!meta || meta.tags?.includes(onlyTag)) tagged.push(id);
   }
   ids.splice(0, ids.length, ...tagged);
 }
