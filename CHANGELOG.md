@@ -10,6 +10,10 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
+- fix: ревью-MCP называет неверный `headSha` форматом. Пин не из 7–64 hex-символов отвечал
+  `headSha is required`, и агент искал пропавший аргумент; теперь — `headSha must be 7–64 hex
+  chars`. Отсутствующий пин — по-прежнему `required`.
+
 - fix: auto-triage узнаёт свои нити (REL-005). GraphQL отдаёт автора-бота без суффикса
   (`github-actions`), allowlist записан в форме REST (`github-actions[bot]`), и все нити
   пропускались как `untrusted_author`: auto-triage не закрыл ни одной. Пустой
