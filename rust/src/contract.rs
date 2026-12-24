@@ -826,6 +826,9 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             "export function f(s) {\n  this.#return / 2; g('/*', @); g('*/') / 3;\n}\n",
             "export function f(s) {\n  g(...typeof /[/*]/, @); /* */\n}\n",
             "export function f(s) {\n  g(... typeof /[/*]/, @); /* */\n}\n",
+            "export function f(s) {\n  1. in /a/*1;\n  s = `*/\n  // ${g(@)}`;\n}\n",
+            "export function f(s) {\n  if (s) /a/*1;\n  s = `*/\n  // ${g(@)}`;\n}\n",
+            "export function f(s) {\n  if (s) /a//1 + `\n  // ${g(@)}`;\n}\n",
             "export function f(s) {\n  1. in /[/*]/; g(@); /* */\n}\n",
             "export function f(s) {\n  s </}/;\nconst x = @;\n  s </{/;\n}\n",
             "export function f(s) {\n  s </b>}/;\nconst x = @;\n  s </b>{/;\n}\n",
@@ -846,6 +849,10 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             "def f(d):\n    return d if\"{\" else g(@) # }\"\n",
             "from .g@ import *\n\ndef f():\n    return g()\n",
             "from .g@ \\\n    import *\n\ndef f():\n    return g()\n",
+            "from .g@ \\\nimport g\n\ndef f():\n    return g()\n",
+            "from \\\n.g@ \\\nimport g\n\ndef f():\n    return g()\n",
+            "\\\nfrom .g@ import g\n\ndef f():\n    return g()\n",
+            "def f():\n    return g() + \\\nh(@)\n",
             "from .g@ import \\\n    *\n\ndef f():\n    return g()\n",
         ] {
             assert_ne!(hidden("a.py", body), Change::Unchanged, "{body}");

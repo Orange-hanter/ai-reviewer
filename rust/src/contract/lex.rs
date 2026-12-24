@@ -151,6 +151,10 @@ fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option
     if rest[..last].iter().any(|ch| "()[]{}'\"`\\".contains(*ch)) {
         return None;
     }
+    // `/a/*1` и `/a//1 + `…`: начало комментария или шаблона здесь мнимое, а конец — в других строках.
+    if rest.contains(&'`') || rest.windows(2).any(|w| w == ['/', '*']) {
+        return None;
+    }
     Some(Slash::Unsure)
 }
 
@@ -319,6 +323,12 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
     while i < c.len() {
         let ch = c[i];
         let next = c.get(i + 1).copied();
+        // Перенос инструкции Python: дальше та же логическая строка.
+        if lang == Lang::Py && ch == '\\' && next == Some('\n') {
+            out.text.push(' ');
+            i += 2;
+            continue;
+        }
         let comment = match (lang, ch, next) {
             (Lang::Py, '#', _) => Some(line_end(i)),
             (Lang::Py, ..) => None,
