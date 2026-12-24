@@ -261,6 +261,10 @@ test('configFingerprint: выключенные карточки отпечат�
   const on = (max) => configFingerprint({ limits: { chunkBytes: 1, symbolCards: true, symbolCardsMax: max } });
   assert.notEqual(on(20), configFingerprint(cfg));
   assert.notEqual(on(20), on(10));
+  // RFC 25: то же для кода вызываемых функций у verifier'а
+  const callees = (v) => configFingerprint({ limits: { chunkBytes: 1 }, verifier: { callees: v, calleesMaxChars: 5 } });
+  assert.equal(callees(false), callees(undefined));
+  assert.notEqual(callees(true), callees(false));
 });
 
 const DIFF = `diff --git a/foo.ts b/foo.ts

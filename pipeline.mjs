@@ -16,6 +16,7 @@ import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
 import { routeFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
 import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, exportedUnderOtherName } from './lib/context-window.mjs';
+import { collectCallees } from './lib/callees.mjs';
 import {
   buildSymbolCards, createLineReader, selectChunkCards, symbolCardsHashInput, symbolCardsOutcome, isAbsenceClaim,
 } from './lib/symbol-cards.mjs';
@@ -182,7 +183,7 @@ function markVerifierUnavailable(findings, pending, reason, log, obs) {
 async function runVerifierStage(allFindings, {
   engine, gate, verifier, deadline, contentMap, annotated, blastBlocks, pr, changedFilesSection,
   actionability, actionabilityCtx, files, symbolCardsByPath = null, limits = {},
-  readOutside = null,
+  readOutside = null, graphIndex = null, appDir = '',
 }, log, obs) {
   let empty = { findings: allFindings, stats: null, unavailable: null };
   if (!verifier.enabled) return empty;
@@ -345,9 +346,24 @@ async function runVerifierStage(allFindings, {
       }).cards
       : [];
     if (verifierCards.length) log(`verifier: карточек символов ${verifierCards.length}`);
+    // Код, от которого зависят находки (RFC 25): ложное «проверки нет» опровергает проверка в
+    // другом файле. Blast-кандидат судится по строке вызова (RFC 21), ему это не нужно. Любой
+    // сбой — блока нет, вердикт решается как раньше.
+    const callees = verifier.callees && readOutside
+      ? await collectCallees(batch.flatMap((c, index) => (c.source === BLAST_FINDING_SOURCE || !c.file || !(c.line > 0) ? []
+        : [{ index, file: c.file, line: Number(c.line), title: String(c.title || ''), body: String(c.body || '') }])), {
+        read: readOutside, graphIndex, appDir, margin: verifier.contextMargin, maxChars: verifier.calleesMaxChars,
+      }).catch((e) => { log(`verifier: код вызываемых функций не собран — ${e.message}`); return null; })
+      : null;
+    if (callees) {
+      const m = callees.metrics;
+      log(`verifier: код вызываемых функций${tag} — тел ${m.bodies}, подключений маршрутов ${m.mounts}, ${m.chars} симв.; не влезло ${m.dropped}, не найдено ${m.unresolved}`);
+      obs.logEvent('verifier_callees', { batch: i, ...m });
+    }
     return engine.verifyFindings(batch, {
       annotated: annotatedScoped, fileContents, blastBlocks, pr, changedFilesSection,
       ...(verifierCards.length ? { symbolCards: verifierCards } : {}),
+      ...(callees?.text ? { referencedCode: callees.text } : {}),
     });
   }
 
@@ -1245,7 +1261,7 @@ export function createReviewPipeline(cfg, deps = {}) {
                 files,
                 symbolCardsByPath: symbolCards?.byPath ?? null,
                 limits,
-                readOutside,
+                readOutside, graphIndex, appDir: cfg.profile?.layout?.appDir || '',
               }, log, obs)
             : { findings: currentFindings, stats: null, unavailable: null };
           currentFindings = verifierStage.findings;

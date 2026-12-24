@@ -892,6 +892,9 @@ pub fn load_review_config_parts(env: &Map<String, Value>, profile: &Value) -> Va
             "strictBlocks": env_flag(env, "REVIEW_VERIFIER_STRICT", true),
             // Карточки символов verifier'у (RFC 14, решение 4): выключено до gold ×3.
             "symbolCards": env_flag(env, "REVIEW_VERIFIER_SYMBOL_CARDS", false),
+            // Тела вызываемых функций и middleware маршрута (RFC 25): выключено до сравнения.
+            "callees": env_flag(env, "REVIEW_VERIFIER_CALLEES", false),
+            "calleesMaxChars": num_json(num_env(env, "REVIEW_VERIFIER_CALLEES_MAX_CHARS", 12_000.0)),
         }),
     );
     // REVIEW_PROFILE_TRUSTED=1: профиль взят из base-ветки, а не из checkout'а PR —
