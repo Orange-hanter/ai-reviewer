@@ -504,3 +504,16 @@ fn обрыв_тела_на_2xx_это_сетевой_сбой_с_ретраем
     assert_eq!(err.status, None);
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2, "один повтор");
 }
+
+#[test]
+fn sec_относительный_path_не_меняет_хост_при_склейке() {
+    for path in ["@evil.test/x", ".evil.test/x", ":pw@evil.test/x", "HTTPS://evil.test/x"] {
+        let err = base_req("https://api.github.com", path).url().unwrap_err();
+        assert!(err.error.contains("чужой origin"), "{path}: {}", err.error);
+        assert!(!err.networky, "{path}");
+    }
+    for path in ["/repos/o/r", "?page=2", "/x@evil.test"] {
+        let url = base_req("https://ghe.example/api/v3", path).url().unwrap();
+        assert_eq!(url, format!("https://ghe.example/api/v3{path}"));
+    }
+}
