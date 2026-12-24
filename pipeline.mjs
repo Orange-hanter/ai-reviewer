@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { loadReviewConfig, parseCli } from './lib/config.mjs';
 import { createLogger, envFlag, publicErrorLabel } from './lib/util.mjs';
-import { parseDiff, collectBlastSymbols, readChangedFiles, readOutsideFile, buildChunks, collectAddedPaths, collectDeletedPaths, splitDiffByParsedPath } from './lib/diff.mjs';
+import { parseDiff, collectBlastSymbols, classifyBlastSymbols, readChangedFiles, readOutsideFile, buildChunks, collectAddedPaths, collectDeletedPaths, splitDiffByParsedPath } from './lib/diff.mjs';
 import { createLlmClient } from './lib/llm.mjs';
 import { createCostTracker, efficiencyMetrics } from './lib/cost.mjs';
 import { emitBlastRadiusFindings } from './lib/blast-findings.mjs';
@@ -184,7 +184,7 @@ async function runVerifierStage(allFindings, {
   actionability, actionabilityCtx, files, symbolCardsByPath = null, limits = {},
   readOutside = null,
 }, log, obs) {
-  const empty = { findings: allFindings, stats: null, unavailable: null };
+  let empty = { findings: allFindings, stats: null, unavailable: null };
   if (!verifier.enabled) return empty;
   const isBlockTier = (f) => gate.blockOn.includes(f.severity) && !f.prescan;
   // RFC 21: blast-кандидат судится по строке вызова, а файл вызова — вне PR. Читаем до
@@ -204,11 +204,15 @@ async function runVerifierStage(allFindings, {
     // (только импорт, ре-экспорт, передача без вызова) — несовместимость контракта на импорте не
     // проявляется: minor без verifier'а (RFC 21, BLV-010; ложный блок на `.jsx` → `.tsx`).
     let noUsage = 0;
+    // Сигнатура прежняя, использования нет: ни verifier'у, ни читателю PR проверять нечего
+    // (BLV-014) — такая находка снимается, а не остаётся в отчёте как minor.
+    const dropped = new Set();
     for (const f of allFindings) {
       if (f.source !== BLAST_FINDING_SOURCE || !outside.has(f.file) || !f.blastSymbol) continue;
       const calls = findCallLines(outside.get(f.file), f.blastSymbol);
       if (!calls.length) {
-        if (isBlockTier(f)) {
+        if (f.blastChange === 'body') dropped.add(f);
+        else if (isBlockTier(f)) {
           f.severity = 'minor';
           f.verifierStatus = 'unverified';
           f.verifierReason = `\`${f.blastSymbol}\` в файле не вызывается — только импорт; несовместимость контракта на импорте не проявляется, понижено до minor`;
@@ -221,6 +225,11 @@ async function runVerifierStage(allFindings, {
       f.blastGraphLine = f.line;
       f.line = near;
     }
+    if (dropped.size) {
+      allFindings = allFindings.filter((f) => !dropped.has(f));
+      empty = { ...empty, findings: allFindings };
+      log(`verifier: ${dropped.size} blast-находок снято — сигнатура символа прежняя, в файле он только импортирован`);
+    }
     let unreadable = 0;
     for (const f of allFindings) {
       if (f.source !== BLAST_FINDING_SOURCE || !isBlockTier(f) || !blastFiles.has(f.file) || outside.has(f.file)) continue;
@@ -231,7 +240,7 @@ async function runVerifierStage(allFindings, {
     }
     if (blastFiles.size) {
       log(`verifier: файлов вызывающего кода вне PR прочитано ${outside.size} из ${blastFiles.size}${unreadable ? `, ${unreadable} blast-находок → minor (unverified)` : ''}`);
-      obs.logEvent('verifier_blast_callers', { files: blastFiles.size, read: outside.size, unreadable, noUsage });
+      obs.logEvent('verifier_blast_callers', { files: blastFiles.size, read: outside.size, unreadable, noUsage, importOnlyDropped: dropped.size });
     }
   }
   // Сбой судит только strict-режим verifier'а: при REVIEW_VERIFIER_STRICT=0 находка без
@@ -723,8 +732,16 @@ export function createReviewPipeline(cfg, deps = {}) {
           byTool: { ...(rawPrescan.byTool || {}), lockfile: lockfileFindings.length },
         }
         : rawPrescan;
-      const symbols = collectBlastSymbols(changedText, contentMap, limits.maxSymbols, { diff });
+      // BLV-014: символ рядом с правкой ещё не изменён. Соседний экспорт, комментарий, строка
+      // `export { … }` давали находки, которые verifier отклонял; только что
+      // добавленный экспорт код вне PR использовать не мог. Берём с запасом: снятые не должны
+      // занимать места изменённых в REVIEW_MAX_SYMBOLS.
+      const nearSymbols = collectBlastSymbols(changedText, contentMap, limits.maxSymbols * 4, { diff });
+      const symbolChanges = classifyBlastSymbols(diff, contentMap, nearSymbols);
+      const symbolsUntouched = nearSymbols.filter((s) => ['unchanged', 'added'].includes(symbolChanges[s]));
+      const symbols = nearSymbols.filter((s) => !symbolsUntouched.includes(s)).slice(0, limits.maxSymbols);
       log(`файлов: ${files.size} · символов под blast-radius: ${symbols.length}`, symbols);
+      if (symbolsUntouched.length) log(`blast-radius: ${symbolsUntouched.length} символ(ов) рядом с правкой не изменены или добавлены в этом PR — пропущены`, symbolsUntouched);
       // Окна контекста для advisors и жюри (RFC 07): в промпт едут окрестности изменённых
       // строк, а не файлы целиком. Место в потоке — само решение, а не деталь:
       //   ПОСЛЕ collectBlastSymbols — он добирает экспорты из ПОЛНОГО текста, и
@@ -936,6 +953,7 @@ export function createReviewPipeline(cfg, deps = {}) {
       log(`blast-radius блоков: ${blastBlocks.length} · symbols ${blastMetrics.symbols_resolved ?? '—'}/${blastMetrics.symbols_total} · affected ${blastMetrics.affected_nonempty} · graph ${blastMetrics.graph_status} · файлов с контекстом: ${contentMap.size} · чанков: ${chunks.length}`);
       const blastFindings = emitBlastRadiusFindings(blastBlocks, changedPaths, {
         symbols,
+        changes: symbolChanges,
         model: BLAST_FINDING_SOURCE,
         dropAmbiguous: cfg.graphify?.dropAmbiguous !== false,
       });
@@ -945,6 +963,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         // Пути PR, не отданные моделям: lockfile/generated и layout.reviewSkip профиля.
         reviewSkipped: { builtIn: reviewSkipped.builtIn.length, profile: reviewSkipped.byProfile.length },
         symbols: symbols.length,
+        symbolsUntouched: symbolsUntouched.length,
         blastBlocks: blastBlocks.length,
         models: models.list,
         llmConcurrency: limits.concurrency,

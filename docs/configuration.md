@@ -245,6 +245,10 @@ rename-only, бинарь), не выбрасываются никогда.
 | `REVIEW_BLAST_VERIFY` | `1` | Проверка blast-находок verifier'ом ([RFC 21](../proposals/21-blast-verification.md)); дефолт `1` с 0.7.0. `0` — откат к поведению до RFC 21 (в `moa` strict-refutation понижает blast-находку до minor, merge она не блокирует); `shadow` — refutation её не понижает, verifier судит её с окном файла вызывающего кода, но гейт не блокирует: событие `blast_would_block`; `1` — блокирует после `verified`. `1`/`true`/`on`, `0`/`false`/`off` — как у прочих флагов, иное значение → дефолт `1` |
 | `REVIEW_BLAST_VERIFY_MARGIN` | `20` | ±строк вокруг строки вызова в файле вне PR, которое verifier получает для blast-кандидата. Файл читается с той же защитой, что файлы PR (symlink наружу, бинарь — отказ); не прочитан → находка `minor`, `verifierStatus: unverified`, verifier её не получает |
 
+В blast-radius идут только символы, чьё объявление или тело PR изменил
+([RFC 21](../proposals/21-blast-verification.md), BLV-014). В событии `plan` `symbolsUntouched` — сколько
+символов рядом с правкой пропущено; их имена — в логе прогона.
+
 Нет графа → blast-radius пустой, ревью продолжается (при `REVIEW_BLAST_REQUIRED=1` — блок).
 Устаревший граф (`graph_stale`), неразрешённые символы и «зависимых нет» сбоем не считаются.
 Маршруты router `skip`/`light` graph не требуют: blast-radius там не строится.
@@ -325,7 +329,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `REVIEW_SYMBOL_CARDS_MAX` | `20` | Карточек на чанк; приоритет — число добавленных строк, вызывающих символ |
 | `REVIEW_SYMBOL_CARDS_MAX_CHARS` | `3000` | Символов карточек на чанк (общий бюджет с короткими телами) |
 | `REVIEW_SYMBOL_CARDS_BODY_MAX_LINES` | `0` | Тело не длиннее N строк едет целиком, с пометкой `(full body)`; `0` — только объявление. Конец объявления ищет лексер пары скобок (`scanDeclaration` в `lib/symbol-cards.mjs`); не нашёл — карточка без диапазона и без тела |
-| `REVIEW_MAX_SYMBOLS` | `25` | Символов в blast-radius |
+| `REVIEW_MAX_SYMBOLS` | `25` | Символов в blast-radius — после отсева тех, что PR не изменил или только что добавил (BLV-014) |
 | `REVIEW_MAX_DEPS_PER_SYMBOL` | `20` | Зависимостей на символ |
 | `REVIEW_GOD_NODE_THRESHOLD` | `20` | Порог «god node» в графе |
 | `REVIEW_TIME_BUDGET_MIN` | `20` | Дедлайн LLM-фазы: дальше частичный отчёт |

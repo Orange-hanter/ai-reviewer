@@ -12,6 +12,7 @@
 //!   parseDiff              {diff}                       → {files, annotated, changedText}
 //!   extractChangedSymbols  {text, maxSymbols?}          → string[]
 //!   collectBlastSymbols    {changedText, contentMap?, maxSymbols?, diff?} → string[]
+//!   classifyBlastSymbols   {diff, contentMap?, symbols}  → {имя: unchanged|added|body|unknown|signature}
 //!   splitSegmentByHunks    {seg, maxBytes}              → string[]
 //!   buildChunks            {annotated, contentMap?, limits} → Chunk[]
 
@@ -21,6 +22,7 @@ use anyhow::{bail, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use ai_reviewer::contract::classify_symbols;
 use ai_reviewer::diff::{
     build_chunks, changed_anchor_lines, collect_blast_symbols, extract_changed_symbols, parse_diff, parse_diff_git_path,
     parse_diff_new_path, split_segment_by_hunks, unescape_git_path, ChunkLimits,
@@ -98,6 +100,13 @@ fn run() -> Result<()> {
                 arg_usize("maxSymbols", 25)?,
                 anchors.as_ref(),
             ))
+        }
+        "classifyBlastSymbols" => {
+            let content_map = arg_content_map("contentMap")?;
+            let symbols: Vec<String> = serde_json::from_value(obj.get("symbols").cloned().unwrap_or(json!([])))
+                .context("аргумент 'symbols' должен быть массивом строк")?;
+            let changes = classify_symbols(arg_str("diff")?, Some(&content_map), &symbols);
+            Value::Object(changes.into_iter().map(|(k, c)| (k, json!(c.as_str()))).collect())
         }
         "splitSegmentByHunks" => {
             json!(split_segment_by_hunks(arg_str("seg")?, arg_usize("maxBytes", 0)?))

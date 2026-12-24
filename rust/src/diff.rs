@@ -193,7 +193,7 @@ fn take_digits(s: &str) -> Option<(u64, &str)> {
 }
 
 /// `^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@` — вернуть стартовую строку RIGHT-стороны.
-fn parse_hunk_start(line: &str) -> Option<u64> {
+pub(crate) fn parse_hunk_start(line: &str) -> Option<u64> {
     let mut rest = line.strip_prefix("@@ -")?;
     let (_, r) = take_digits(rest)?;
     rest = r;
@@ -447,7 +447,7 @@ const CODE_EXTENSIONS: &[&str] = &[
     ".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx", ".py", ".pyi",
 ];
 
-fn is_code_path(path: &str) -> bool {
+pub(crate) fn is_code_path(path: &str) -> bool {
     let lower = path.to_lowercase();
     CODE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
