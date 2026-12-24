@@ -13,19 +13,21 @@
 4. Исполняемый вендорный entry (`ops/pr-review.mjs` в гейте) больше не используется.
 5. После пина: оркестратор / swarm читает артефакт `*-swarm.json`
    (см. [docs/swarm.md](../../../docs/swarm.md)).
-6. Провайдер Orakul — OpenRouter (с 2026-10-15; замеры — [RFC 20](../../../proposals/20-rust-primary.md)
-   § 4–7). Ростер в шаге `Run AI review` (secret `OPENROUTER_API_KEY`):
+6. Провайдер Orakul — OpenRouter (с 2026-10-15). Рекомендуемый ростер для шага `Run AI review`
+   (secret `OPENROUTER_API_KEY`), замер 2026-12-24 — [model-tuning.md](../../../docs/model-tuning.md):
 
    ```yaml
    LLM_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
    LLM_BASE_URL: https://openrouter.ai/api/v1
-   MOA_SPECIALIST_MODELS: security:z-ai/glm-5.3-flash,correctness:deepseek/deepseek-v4.1-flash,architecture:deepseek/deepseek-v4.1-flash
+   MOA_SPECIALIST_MODELS: security:meta/muse-ember-1.1,correctness:deepseek/deepseek-v4.1-flash-1214,architecture:deepseek/deepseek-v4.1-flash-1214
    MOA_AGGREGATOR: anthropic/claude-haiku-5.5
-   REVIEW_VERIFIER_MODEL: 'minimax/minimax-m3.1-flash:free'
-   REVIEW_VERIFIER_FALLBACK_MODEL: '~deepseek/deepseek-pro-latest'
-   LLM_MODEL_SETTINGS: '{"deepseek/deepseek-v4.1-flash":{"effort":"none"},"z-ai/glm-5.3-flash":{"effort":"high","maxTokens":12000},"minimax/minimax-m3.1-flash:free":{"effort":"high"}}'
+   OLLAMA_MODELS_FALLBACK: z-ai/glm-5.3-flash
+   REVIEW_VERIFIER_MODEL: mistralai/mistral-5-flash
+   REVIEW_VERIFIER_FALLBACK_MODEL: openai/gpt-6-luna
+   LLM_MODEL_SETTINGS: '{"deepseek/deepseek-v4.1-flash-1214":{"effort":"none"},"meta/muse-ember-1.1":{"effort":"low","maxTokens":16000},"mistralai/mistral-5-flash":{"effort":"low"},"z-ai/glm-5.3-flash":{"effort":"high","maxTokens":12000}}'
    ```
 
-   deepseek без рассуждения (на `low` — пустой ответ), glm с обязательным рассуждением
-   (`none` → 400), verifier на бесплатной модели с запасной: лимит `:free` не блокирует PR.
+   deepseek без рассуждения; у muse, mistral и glm оно обязательное (`none` → 400).
+   Прежний verifier `minimax/minimax-m3.1-flash:free` снят провайдером 2026-10-22 (404): с ним
+   каждый батч уходит на запасную модель.
    Ветки правок в Orakul — `fix/…` или `feat/…`: CI Orakul (`ci.yml`) других префиксов не ловит.

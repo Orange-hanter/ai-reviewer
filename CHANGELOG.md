@@ -10,6 +10,15 @@ last_updated: 2026-12-24
 
 ## Unreleased
 
+- chore: свежие модели. Self-review и рекомендуемый ростер OpenRouter: security —
+  `meta/muse-ember-1.1`, correctness и architecture — `deepseek/deepseek-v4.1-flash-1214`, verifier —
+  `mistralai/mistral-5-flash`, запасная — `z-ai/glm-5.3-flash`; жюри прежнее. На gold вызовы дешевле
+  примерно вдвое при тех же вердиктах в пределах разброса (`docs/model-tuning.md`). Дефолт
+  `OLLAMA_MODELS_FALLBACK` — `deepseek-v4.1-flash:1214`.
+- chore: зависимости. Rust: `sha2` 0.11, `base64` 0.23, `reqwest` 0.13.5, остальное — `cargo update`.
+  CI: `download-artifact` v8, `attest-build-provenance` v4; `graphifyy` 0.9.133 (ответы `affected`
+  совпали с 0.9.111).
+
 - fix(безопасность): входные данные PR и ответов не управляют тем, что запускает и куда ходит
   движок (REL-009).
   - Лаунчеры MCP Cursor не ищут движок в открытом каталоге и его предках. Источники —

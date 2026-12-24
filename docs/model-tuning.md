@@ -3,7 +3,7 @@ type: guide
 status: active
 owner: ai-reviewer
 source_of_truth: true
-last_updated: 2026-11-01
+last_updated: 2026-12-24
 ---
 
 # Выбор моделей и параметров
@@ -23,7 +23,7 @@ last_updated: 2026-11-01
 | specialist security | `glm-5.3-flash` | prose | дёшево и быстро на типовых паттернах уязвимостей |
 | jury aggregator | `minimax-m3` | **JSON** | синтез + refutation, вне пула advisors |
 | verifier (Pass B) | `mimo-v2.6-pro` | **JSON** | глубокий судья, независимый от аггрегатора |
-| fallback | `deepseek-v4.1-flash` | JSON+prose | замена упавшей модели, чтобы прогон не терял роль целиком |
+| fallback | `deepseek-v4.1-flash:1214` | JSON+prose | замена упавшей модели, чтобы прогон не терял роль целиком |
 | verifier fallback | — (`REVIEW_VERIFIER_FALLBACK_MODEL`) | **JSON** | тот же батч при сбое основной модели verifier'а (лимит бесплатного тарифа, сеть) |
 
 Свои параметры каждой модели — `LLM_MODEL_SETTINGS` (`effort`, `jsonEffort`, `maxTokens`,
@@ -82,6 +82,9 @@ last_updated: 2026-11-01
 
 На OpenRouter та же модель — `xiaomi/mimo-v2.6-pro`.
 
+Замена 2026-12-24: запасная — `deepseek-v4.1-flash:1214` вместо `deepseek-v4.1-flash`. Та же
+линейка, новый снимок; в пробнике валидный JSON на `low` и `none` (0.7–2.3 с).
+
 Оба GLM 5.3 на `none` игнорируют `response_format: json_object` и уходят в развёрнутую прозу.
 Поэтому они стоят на specialist-ролях (prose) и **не** назначаются агрегатором/верификатором:
 на JSON-роли первый же ретрай каскада разложил бы прогон.
@@ -89,6 +92,39 @@ last_updated: 2026-11-01
 `minimax-m3` на `low` в пробнике терял ведущие токены (`": true, "desc": …}` вместо
 `{"bug": true, …}`). На агрегаторе это гасится ретраем на `none` (там ответ валиден) и
 восстановлением в `lib/json.mjs`, но при следующем пересмотре ролей это первый кандидат на замену.
+
+## Ростер OpenRouter: замер 2026-12-24
+
+Критерий — цена при не худшем качестве. Gold-прогон с Rust-бинарями, без графа и prescan; цена —
+`usage.cost` каждого вызова. «С дефектами» — `tp-real-bugs-unescape`, `tp-structure-real-defects`,
+`fp-noise-no-real-blockers` по 3 прогона; «чистые» — 5 кейсов `clean-*` и `fp-*` по 2 прогона плюс
+ещё один `clean-code-footer-last-marker`.
+
+| Состав | security | correctness, architecture | жюри | verifier |
+|---|---|---|---|---|
+| A (прежний) | `glm-5.3-flash` | `deepseek-v4.1-flash` | `claude-haiku-5.5` | `mimo-v2.6-pro` |
+| **B (выбран)** | `muse-ember-1.1` | `deepseek-v4.1-flash-1214` | `claude-haiku-5.5` | `mistral-5-flash` |
+| C | `glm-5.3-flash` | `deepseek-v4.1-flash-1214` | `muse-ember-1.1` | `claude-haiku-5.5` |
+| D | `glm-5.3-flash` | `deepseek-v4.1-flash-1214` | `claude-haiku-5.5` | `muse-ember-1.1` |
+
+| Состав | Блок на дефектах | Ложный блок на чистых | Находок | $/прогон | с/прогон |
+|---|---|---|---|---|---|
+| A | 4/9 | 0/11 | 60 | 0.0264 | 107 |
+| B | 4/9 | 1/11 | 62 | 0.0123 | 32 |
+| C | 7/9 | 3/11 | 122 | 0.0144 | 73 |
+| D | 3/9 | 0/1 | 57 | 0.0213 | 88 |
+
+У D среднее почти целиком по дефектным диффам (9 из 10), они дороже чистых: с A, B и C его
+цену и время напрямую не сравнивать.
+
+- **B** равен A в пределах разброса. Один ложный блок — `fp-regen-double-changelog-bump`, 1 из 2.
+- **C** чаще ловит дефекты, но блокирует чистые PR: `muse-ember-1.1` в жюри завышает severity.
+- **D** на чистых диффах, кроме одного прогона, не проверялся: дороже B и дефекты ловит не лучше.
+- Кейсов мало: разницу в 1–2 вердикта замер не различает. Вызовов с ошибкой у B не было.
+- Цены плавают. `deepseek-v4.1-flash-1214` за двое суток стоила и $0.02/$0.10, и $0.15/$0.60 за
+  1M; у `mistral-5-flash` в каталоге стоит скидка 50 %. Пересматривать по счёту, а не по каталогу.
+- Алиас `~deepseek/deepseek-flash-latest` ведёт на `1214`: запасной к ней он не служит.
+- `minimax/minimax-m3.1-flash:free` снята провайдером 2026-10-22 (404).
 
 ## Температуры
 
@@ -164,8 +200,8 @@ completion-токенами, значит `none` срежет выход жюр�
 
 ```bash
 python3 -m venv .graphify/venv
-.graphify/venv/bin/pip install --quiet --disable-pip-version-check graphifyy==0.9.111
-.graphify/venv/bin/graphify --version          # ожидаем graphify 0.9.111
+.graphify/venv/bin/pip install --quiet --disable-pip-version-check graphifyy==0.9.133
+.graphify/venv/bin/graphify --version          # ожидаем graphify 0.9.133
 
 GRAPHIFY_OUT=.graphify/graphify-out GRAPHIFY_NO_TIPS=1 \
   .graphify/venv/bin/graphify update . --force
