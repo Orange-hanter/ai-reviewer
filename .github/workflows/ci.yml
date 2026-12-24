@@ -54,6 +54,10 @@ jobs:
     name: Consumer template — engine binaries
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read        # статус release-binaries: ассеты ещё собираются или их не будет
+      attestations: read   # gh attestation verify в шаге шаблона
     steps:
       - uses: actions/checkout@v7
 
@@ -66,7 +70,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          REF="$(gh release view --json tagName -q .tagName)"
+          # Последний релиз, а пока release-binaries собирает его ассеты — предыдущий с архивом.
+          REF="$(node test/helpers/pick-binaries-release.mjs linux-x64)"
           [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]] || { echo "invalid tag: $REF"; exit 1; }
           export REF
           node test/helpers/extract-step-run.mjs examples/ci/pr-review.yml "Download engine binaries" > "$RUNNER_TEMP/step.sh"
