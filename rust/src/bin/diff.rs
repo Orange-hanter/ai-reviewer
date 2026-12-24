@@ -103,7 +103,7 @@ fn run() -> Result<()> {
         }
         "classifyBlastSymbols" => {
             let content_map = arg_content_map("contentMap")?;
-            let symbols: Vec<String> = serde_json::from_value(obj.get("symbols").cloned().unwrap_or(json!([])))
+            let symbols: Vec<String> = serde_json::from_value(obj.get("symbols").filter(|v| !v.is_null()).cloned().unwrap_or(json!([])))
                 .context("аргумент 'symbols' должен быть массивом строк")?;
             let changes = classify_symbols(arg_str("diff")?, Some(&content_map), &symbols);
             Value::Object(changes.into_iter().map(|(k, c)| (k, json!(c.as_str()))).collect())

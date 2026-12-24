@@ -870,16 +870,39 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
     }
 
     #[test]
-    fn jsx_text_apostrophe_paired_with_code_quote_does_not_split_function() {
-        let body = "export function f(s) {\n  const a = <p>' {/'/.test(s)}\n  </p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n";
-        for path in ["a.tsx", "a.js"] {
-            assert_ne!(hidden(path, body), Change::Unchanged, "{path}");
+    fn jsx_text_does_not_split_function() {
+        // во всех случаях `const x = …` в колонке 0 лежит внутри `f`
+        for body in [
+            "export function f(s) {\n  const a = <p>' {/'/.test(s)}\n  </p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n",
+            "export function f(s) {\n  const a = <p>' {/}'/.test(s)}\n  </p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n",
+            "export function f(s) {\n  const a = <p>' {/* }' */ s}\n  </p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n",
+            "export function f(s) {\n  const a = <p>' {`'}`}\n  </p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n",
+            "export function f(s) {\n  const a = <p>' <b title='}'></b></p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n",
+            "export function f(s) {\n  const a = <p title=\"\n}\n\">a</p>;\nconst x = g(@);\n  const b = <p title=\"\n{\n\">b</p>;\n}\n",
+            "export function f(s) {\n  const a = <p title=\"\\\" id=\"}\">a</p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n}\n",
+            "export function f(s) {\n  const a = <p>// {`\n}\nconst x = 1;\n`}</p>;\nconst y = g(@);\n}\n",
+            "export const f = () => (<p>)\nconst x = {g(@)} (\n</p>);\n",
+            "export const f = () => <p>a;\nconst x = {g(@)};\n</p>;\n",
+        ] {
+            for path in ["a.tsx", "a.js"] {
+                assert_ne!(hidden(path, body), Change::Unchanged, "{path}: {body}");
+            }
         }
     }
 
     #[test]
+    fn ordinary_components_are_parsed() {
+        let page = "// a <b> {c}\nexport function f({ x }: P) {\n  // it's\n  const s = \"(\";\n  return (\n    <p title=\"a\">\n      {/* <b>it's</b> */}\n      <b>{x}</b> a (b)\n      <br />\n    </p>\n  );\n}\n";
+        assert_eq!(change_in("a.tsx", page, &format!("{page}export const y = 1;\n"), "f"), Change::Unchanged);
+        assert_eq!(change_in("a.tsx", page, &page.replace("it's", "its"), "f"), Change::Unchanged);
+        assert_eq!(change_in("a.tsx", page, &page.replace("(b)", "(c)"), "f"), Change::Body);
+    }
+
+    #[test]
     fn long_line_with_slashes_is_not_scanned_quadratically() {
-        let line = |v: &str| format!("export function f(a) {{ return a{}; }}\nexport const y = {v};\n", " / a".repeat(200_000));
-        assert_eq!(change_in("a.ts", &line("1"), &line("2"), "f"), Change::Unknown);
+        for (path, part) in [("a.ts", " / a"), ("a.js", " / a"), ("a.js", "<b></b>"), ("a.tsx", "<b></b>")] {
+            let line = |v: &str| format!("export function f(a) {{ return a{}; }}\nexport const y = {v};\n", part.repeat(200_000));
+            assert_eq!(change_in(path, &line("1"), &line("2"), "f"), Change::Unknown, "{path} {part}");
+        }
     }
 }

@@ -5,13 +5,18 @@
 //! однозначно; иначе он остаётся в тексте и сравнивается как код. Файл, где границы литералов не
 //! определить (незакрытый шаблон, непарные скобки, `/` — то ли деление, то ли регулярка со
 //! скобкой или кавычкой), не разбирается вовсе — `None`.
+//!
+//! JSX. Текст элемента от кода без грамматики не отличить, поэтому держится одно правило: выйти из
+//! текста в код можно только через `{` или `<`. Пока внутри объявления встречалось начало тега,
+//! кусок, принятый за литерал или комментарий и содержащий `{` или `<`, — отказ: он мог начаться в
+//! тексте, а кончиться в коде. Сырых `{` и `}` в тексте быть не может, так что тег вне фигурных
+//! скобок — тоже отказ, а внутри них граница объявления надёжна.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     /// `.ts`, `.mjs` и подобные: JSX в них быть не может.
     Ts,
-    /// `.tsx`, `.jsx`, `.js`: в тексте JSX `/*`, `//` и кавычки — просто текст, а отличить его от
-    /// кода без грамматики нельзя. Комментарии здесь не вырезаются никогда.
+    /// `.tsx`, `.jsx`, `.js`: возможен текст JSX, где `/*`, `//` и кавычки ничего не значат.
     Jsx,
     Py,
 }
@@ -83,9 +88,6 @@ enum Slash {
 /// Что открывает `/` в `c[start]`; `before` — предшествующий код с конца. `None` — неясно, и от
 /// ответа зависит разбор остатка строки.
 fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option<Slash> {
-    if c[start + 1..].iter().take(MAX_SLASH_LINE).all(|&ch| ch != '\n') && c.len() - start > MAX_SLASH_LINE {
-        return None;
-    }
     let mut before = before.skip_while(|ch| ch.is_whitespace()).peekable();
     let prev = before.peek().copied();
     let regex_expected = match prev {
@@ -294,23 +296,42 @@ fn balanced(part: &[char]) -> bool {
 struct Out {
     text: String,
     top: Vec<bool>,
-    depth: i64,
+    /// Открытые скобки.
+    open: Vec<char>,
+    /// После начала объявления был `<`, который мог открыть тег: дальше возможен текст JSX.
+    jsx: bool,
     /// В этой строке был `/`, о котором неясно, деление это или регулярка.
     doubt: bool,
 }
 
 impl Out {
-    fn code(&mut self, ch: char) {
+    /// `None` — скобки непарны.
+    fn code(&mut self, ch: char) -> Option<()> {
         match ch {
-            '(' | '[' | '{' => self.depth += 1,
-            ')' | ']' | '}' => self.depth -= 1,
+            '(' | '[' | '{' => self.open.push(ch),
+            ')' => self.open.pop().filter(|&o| o == '(').map(drop)?,
+            ']' => self.open.pop().filter(|&o| o == '[').map(drop)?,
+            '}' => self.open.pop().filter(|&o| o == '{').map(drop)?,
             _ => {}
         }
         self.text.push(ch);
         if ch == '\n' {
-            self.top.push(self.depth == 0);
+            self.top.push(self.open.is_empty());
             self.doubt = false;
+            self.jsx = self.jsx && !self.open.is_empty();
         }
+        Some(())
+    }
+
+    /// Может ли `<` открыть тег. Вплотную после имени это сравнение или аргументы типа.
+    fn opens_tag(&self) -> bool {
+        let word: Vec<char> = self.text.chars().rev().take_while(|&ch| is_word(ch)).take(12).collect();
+        let word: String = word.iter().rev().collect();
+        matches!(
+            word.as_str(),
+            "" | "return" | "default" | "case" | "else" | "yield" | "await" | "do" | "in" | "of" | "typeof" | "void" | "delete"
+                | "throw" | "new" | "extends" | "instanceof"
+        )
     }
 
     fn literal(&mut self, part: &[char]) {
@@ -324,7 +345,7 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
     if c.iter().any(|ch| matches!(ch, '\r' | '\u{2028}' | '\u{2029}' | '\u{c}')) {
         return None;
     }
-    let mut out = Out { text: String::new(), top: vec![true], depth: 0, doubt: false };
+    let mut out = Out { text: String::new(), top: vec![true], open: Vec::new(), jsx: false, doubt: false };
     let line_end = |from: usize| c[from..].iter().position(|&ch| ch == '\n').map_or(c.len(), |n| from + n);
     let mut i = 0;
     while i < c.len() {
@@ -351,7 +372,12 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
             _ => None,
         };
         if let Some(end) = comment {
-            if lang != Lang::Jsx && !out.doubt {
+            // `{` из текста JSX выводит в код, поэтому `{/* … */}` — всегда комментарий
+            let in_text = out.jsx && !out.text.trim_end().ends_with('{');
+            if in_text && c[i..end].iter().any(|ch| matches!(ch, '{' | '<')) {
+                return None;
+            }
+            if !in_text && !out.doubt {
                 out.text.push(' ');
             } else {
                 if !balanced(&c[i..end]) {
@@ -364,54 +390,50 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
         }
         let end = match ch {
             '"' | '\'' if lang == Lang::Py => Some(py_string_end(&c, i, 0)?),
-            '"' | '\'' => match string_end(&c, i) {
-                Ok(end) => Some(end),
-                // апостроф в тексте JSX
-                Err(end) if lang == Lang::Jsx => Some(end),
-                Err(_) => return None,
-            },
+            '"' | '\'' => Some(string_end(&c, i).ok()?),
             '`' if lang != Lang::Py => {
                 if out.doubt {
                     return None;
                 }
                 Some(template_end(&c, i, 0)?)
             }
-            '/' if lang == Lang::Ts => match slash(out.text.chars().rev(), &c, i)? {
-                Slash::Regex(end) => Some(end),
-                Slash::Division => None,
-                Slash::Unsure => {
-                    out.doubt = true;
-                    None
+            '/' if lang != Lang::Py => {
+                if c.len() - i > MAX_SLASH_LINE && !c[i..i + MAX_SLASH_LINE].contains(&'\n') {
+                    return None;
                 }
-            },
-            '/' if lang == Lang::Jsx => {
-                if jsx_tag_slash(&c, i) {
+                if out.jsx && jsx_tag_slash(&c, i) {
                     None
                 } else {
                     match slash(out.text.chars().rev(), &c, i)? {
                         Slash::Regex(end) => Some(end),
-                        _ => None,
+                        Slash::Division => None,
+                        Slash::Unsure => {
+                            out.doubt = true;
+                            None
+                        }
                     }
                 }
+            }
+            '<' if lang == Lang::Jsx && out.opens_tag() => {
+                if !out.open.contains(&'{') {
+                    return None;
+                }
+                out.jsx = true;
+                None
             }
             _ => None,
         };
         if let Some(end) = end {
-            // И закрытый литерал здесь может быть текстом JSX: апостроф текста в паре с кавычкой из
-            // кода проглотил бы скобку, и объявление кончилось бы раньше времени. Цена — файл со
-            // строкой `"("` не разбирается.
-            if lang == Lang::Jsx && !balanced(&c[i..end]) {
+            // `\\` в тексте и в атрибуте тега ничего не экранирует
+            if out.jsx && c[i..end].iter().any(|ch| matches!(ch, '{' | '<' | '\\')) {
                 return None;
             }
             out.literal(&c[i..end]);
             i = end;
         } else {
-            out.code(ch);
-            if out.depth < 0 {
-                return None;
-            }
+            out.code(ch)?;
             i += 1;
         }
     }
-    (out.depth == 0).then_some(Lexed { text: out.text, top: out.top })
+    out.open.is_empty().then_some(Lexed { text: out.text, top: out.top })
 }

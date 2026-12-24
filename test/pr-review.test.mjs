@@ -2337,7 +2337,7 @@ test('findCallLines: строки вызова символа, а не импо�
 
 test('findCallLines: вызов с аргументами типа; symbolMention — нет, только импорт, используется (BLV-014)', () => {
   const entry = (body) => `### a.ts\n\`\`\`\n${body}\n\`\`\``;
-  assert.deepEqual(findCallLines(entry('const a = foo<Map<K, V>>(1);\nif (foo < x) (y);'), 'foo'), [1]);
+  assert.deepEqual(findCallLines(entry('const a = foo<Map<K, V>>(1);\nif (foo < x) (y);\nif (foo < x || y > (z)) w;\nfoo<A | B & C>();'), 'foo'), [1, 4]);
   const cases = {
     import: [
       "import {\n  foo,\n  bar,\n} from './foo';\nbar();",
