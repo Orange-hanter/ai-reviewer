@@ -4,7 +4,7 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-12-11
+last_updated: 2026-12-24
 audience: [next-session-agent, maintainers]
 ---
 
@@ -12,6 +12,14 @@ audience: [next-session-agent, maintainers]
 
 Живой лог решений и прогонов. Релизы по SemVer — в [CHANGELOG.md](../../CHANGELOG.md).
 Сессионные отчёты — в [log/](log/). RFC пишутся **до** кода; этот журнал — что случилось после.
+
+## 2026-12-24 — 0.8.5
+
+**Сделано:** хотфикс `v0.8.5` от `v0.8.4` (#94, REL-009 и REL-010). Исправления перенесены из ветки
+`worktree-rfc-04-standalone-rust`: источники движка в лаунчере MCP, аргументы линтеров, origin
+запросов GitHub, запись через висячий symlink, номер PR и имя файла кандидата, обрыв тела ответа.
+
+**Почему хотфикс:** RFC 22 в `main` ждёт gold A/B.
 
 ## 2026-12-11 — 0.8.4
 
