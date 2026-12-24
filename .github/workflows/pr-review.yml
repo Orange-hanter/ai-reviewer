@@ -16,8 +16,8 @@ name: PR Review (AI, self)
 #
 # Профиль .ai-reviewer.json и его вход движок читает из base.sha (REVIEW_PROFILE_TRUSTED +
 # REVIEW_BASE_REF): PR не может ослабить правила собственного ревью.
-# Провайдер — OpenRouter, секрет OPENROUTER_API_KEY. Ростер — как у потребителя Orakul
-# (examples/consumers/orakul/README.md, замеры — RFC 20 § 4–7): на Ollama Cloud агрегатор
+# Провайдер — OpenRouter, секрет OPENROUTER_API_KEY. Ростер — замер 2026-12-24
+# (docs/model-tuning.md): на Ollama Cloud агрегатор
 # minimax-m3 упирался в таймаут SSE, и части PR оставались не отревьюены (degraded-блок, RFC 19).
 # prescan выключен: у пакета нет node_modules/eslint-конфига, а поставляемый ast-grep ruleset
 # написан под TypeScript и на .mjs не срабатывает (docs/model-tuning.md, «Локальный прогон»).
@@ -126,7 +126,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/graphify-venv
-          key: gf-venv-${{ runner.os }}-py311-graphifyy-0.9.87-v1
+          key: gf-venv-${{ runner.os }}-py311-graphifyy-0.9.133-v1
 
       # Упавший граф ревью не роняет: blast-radius пуст, REVIEW_BLAST_REQUIRED=0 (дефолт).
       - name: Build code graph (graphify, pinned)
@@ -142,7 +142,7 @@ jobs:
           if ! "$GF/bin/graphify" --version >/dev/null 2>&1; then
             rm -rf "$GF"
             python -m venv "$GF"
-            "$GF/bin/pip" install --quiet --disable-pip-version-check graphifyy==0.9.87
+            "$GF/bin/pip" install --quiet --disable-pip-version-check graphifyy==0.9.133
           fi
           "$GF/bin/graphify" update . --force
 
@@ -180,21 +180,21 @@ jobs:
           REVIEW_PROFILE: .ai-reviewer.json
           REVIEW_PROFILE_TRUSTED: '1'
           REVIEW_BASE_REF: ${{ steps.pr.outputs.base }}
-          # Провайдер — OpenRouter. Ростер — как у потребителя Orakul (examples/consumers/orakul/
-          # README.md): deepseek без рассуждения (на low — пустой ответ), glm с обязательным
-          # рассуждением (none → 400). Отличие от Orakul — verifier: mimo-v2.6-pro (дефолт движка
-          # с 0.8.0, docs/model-tuning.md) с запасным gpt-6-luna (пробник OpenRouter, роль
-          # verifier'а); оба вне жюри (haiku) — судьи независимы.
+          # Провайдер — OpenRouter. Ростер выбран gold-замером 2026-12-24 (docs/model-tuning.md):
+          # deepseek без рассуждения, muse, mistral и glm — с обязательным (none → 400).
+          # Verifier и его запасная (gpt-6-luna) — вне жюри (haiku) и советников: судьи независимы.
+          # Запасная для остальных ролей — glm, а не алиас ~deepseek-flash-latest: он ведёт на ту
+          # же deepseek-1214 и её сбой не страхует.
           LLM_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_BASE_URL: https://openrouter.ai/api/v1
           REVIEW_MODE: moa
-          MOA_REFERENCE_MODELS: z-ai/glm-5.3-flash,deepseek/deepseek-v4.1-flash
-          MOA_SPECIALIST_MODELS: security:z-ai/glm-5.3-flash,correctness:deepseek/deepseek-v4.1-flash,architecture:deepseek/deepseek-v4.1-flash
+          MOA_REFERENCE_MODELS: meta/muse-ember-1.1,deepseek/deepseek-v4.1-flash-1214
+          MOA_SPECIALIST_MODELS: security:meta/muse-ember-1.1,correctness:deepseek/deepseek-v4.1-flash-1214,architecture:deepseek/deepseek-v4.1-flash-1214
           MOA_AGGREGATOR: anthropic/claude-haiku-5.5
           MOA_REFERENCE_TEMPERATURE: '0.3'
           MOA_AGGREGATOR_TEMPERATURE: '0.4'
-          OLLAMA_MODELS_FALLBACK: '~deepseek/deepseek-flash-latest'
-          LLM_MODEL_SETTINGS: '{"deepseek/deepseek-v4.1-flash":{"effort":"none"},"z-ai/glm-5.3-flash":{"effort":"high","maxTokens":12000}}'
+          OLLAMA_MODELS_FALLBACK: z-ai/glm-5.3-flash
+          LLM_MODEL_SETTINGS: '{"deepseek/deepseek-v4.1-flash-1214":{"effort":"none"},"meta/muse-ember-1.1":{"effort":"low","maxTokens":16000},"mistralai/mistral-5-flash":{"effort":"low"},"z-ai/glm-5.3-flash":{"effort":"high","maxTokens":12000}}'
           # Закрыть нить (resolveReviewThread) токен с contents: read не может, а право записи
           # этому job'у не даём. Нити без ответов движок удаляет сам, с ответами — закрывает человек.
           REVIEW_AUTO_TRIAGE: '0'
@@ -204,7 +204,7 @@ jobs:
           REVIEW_CONSENSUS: '1'
           REVIEW_CONFIDENCE_MIN: '0.8'
           REVIEW_VERIFIER: '1'
-          REVIEW_VERIFIER_MODEL: xiaomi/mimo-v2.6-pro
+          REVIEW_VERIFIER_MODEL: mistralai/mistral-5-flash
           REVIEW_VERIFIER_FALLBACK_MODEL: openai/gpt-6-luna
           REVIEW_VERIFIER_STRICT: '1'
           REVIEW_ROUTER: '1'

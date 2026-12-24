@@ -117,7 +117,7 @@ jobs:
           [ "$REF_TYPE" = tag ] || { echo "запускать только на теге, а не на ветке"; exit 1; }
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]] || { echo "invalid tag: $TAG"; exit 1; }
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: bins-*
           merge-multiple: true
@@ -127,7 +127,7 @@ jobs:
       # происхождение. Attestation подписана OIDC-идентичностью ЭТОГО workflow — шаблон
       # потребителя проверяет её через `gh attestation verify --signer-workflow` и без неё
       # бинари не ставит.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*.tar.gz
 
