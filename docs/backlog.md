@@ -69,7 +69,8 @@ FP-learning-loop» пуста — конкурентов в ней нет; ри�
 
 7. ✅ **Auto-triage и доверенный автор** (REL-005): логин бота из GraphQL приводится к форме
    REST (`graphqlAuthorLogin`), пустой `REVIEW_TRUSTED_AUTHORS=` не подменяется дефолтом.
-   Открыто: проверить на живом PR, хватает ли `resolveReviewThread` прав `contents: read`.
+   На живом PR (#69) прав `contents: read` + `pull-requests: write` для `resolveReviewThread`
+   не хватило — в workflow и шаблоне auto-triage выключен.
 
 ## B. Качество вердикта
 

@@ -269,7 +269,9 @@ jobs:
           MOA_REFERENCE_TEMPERATURE: '0.3'   # меньше находок, плотнее по существу (см. docs/model-tuning.md движка)
           MOA_AGGREGATOR_TEMPERATURE: '0.4'
           OLLAMA_MODELS_FALLBACK: deepseek-v4.1-flash
-          REVIEW_AUTO_TRIAGE: '1'
+          # Закрыть нить (resolveReviewThread) токен с contents: read не может, а право записи
+          # этому job'у не даём. Нити без ответов движок удаляет сам, с ответами — закрывает человек.
+          REVIEW_AUTO_TRIAGE: '0'
           REVIEW_INLINE_ON: critical,major
           REVIEW_BLOCK_ON: critical,major
           REVIEW_BLOCK_SINGLE: critical

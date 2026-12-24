@@ -522,6 +522,14 @@ test('groupFpEntries: aggregates recurring FP', () => {
   assert.equal(inferPatternId(mk(1, 'нет e2e теста')), 'e2e-in-diff');
 });
 
+test('workflow ревью: auto-triage выключен, права закрывать нити нет', async () => {
+  // Без contents: write GitHub отвечает «Resource not accessible by integration» на каждую нить.
+  for (const file of ['.github/workflows/pr-review.yml', 'examples/ci/pr-review.yml']) {
+    const workflow = await readFile(resolve(REPO_ROOT, file), 'utf8');
+    assert.match(workflow, /^\s*REVIEW_AUTO_TRIAGE: '0'/m, `${file}: дефолт движка — включено, нужен явный '0'`);
+  }
+});
+
 test('feedback promote workflow keeps heredocs inside run block', async () => {
   const workflow = await readFile(
     resolve(REPO_ROOT, 'examples/ci/pr-review-feedback-promote.yml'),
