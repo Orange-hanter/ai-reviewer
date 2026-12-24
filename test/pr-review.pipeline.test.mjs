@@ -998,6 +998,20 @@ test('callees (RFC 25): rate limit из другого файла попадае
   assert.deepEqual([event.bodies, event.mounts, event.dropped, event.unresolved], [1, 1, 0, 0]);
 });
 
+test('callees (RFC 25): нечитаемый файл — не «нет файла», двойник рядом не подставляется', { skip: skipNoContract }, async () => {
+  const { collectCallees } = await import('../lib/callees.mjs');
+  const files = { 'src/a.ts': "import { guard } from './guard.js';\nguard();", 'src/guard.js': 'export function guard() {}' };
+  const run = (tsFile) => collectCallees([{ index: 0, file: 'src/a.ts', line: 2, title: 't', body: '' }], {
+    read: async (path) => {
+      if (path === 'src/guard.ts') return tsFile();
+      return files[path] ? `### ${path}\n\`\`\`\n${files[path]}\n\`\`\`` : null;
+    },
+  });
+  assert.match((await run(() => null)).text, /`guard` — src\/guard\.js:1/);
+  const hidden = await run(() => { throw new Error('symlink'); });
+  assert.deepEqual([hidden.text, hidden.metrics.unresolved], ['', 1]);
+});
+
 test('callees (RFC 25): находка снята по коду другого файла — её файл не считается просмотренным', { skip: skipNoContract }, async () => {
   const on = await runCallees({ REVIEW_VERIFIER_CALLEES: '1', REVIEW_INCREMENTAL: '1' });
   assert.deepEqual(Object.keys(on.state.hashes), []);

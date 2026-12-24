@@ -857,6 +857,8 @@ test('readOutsideFile: файл вызывающего кода (RFC 21) — т�
   await writeFile(caller, `${Array.from({ length: 2000 }, (_, i) => `// ${i + 1}`).join('\n')}\nfoo(1, 2);\n`);
   try {
     assert.equal(await readOutsideFile(link), null, 'symlink наружу → null');
+    await assert.rejects(readOutsideFile(link, () => {}, { strict: true }), /не читается/);
+    assert.equal(await readOutsideFile(`.tmp-pr-review-missing-${process.pid}.ts`, () => {}, { strict: true }), null);
     assert.equal(await readOutsideFile(`.tmp-pr-review-missing-${process.pid}.ts`), null, 'нет файла → null');
     const entry = await readOutsideFile(caller);
     assert.match(entry, /foo\(1, 2\);/, 'файл целиком, без обрезки по maxFileLines');

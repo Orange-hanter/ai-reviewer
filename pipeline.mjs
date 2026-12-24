@@ -551,7 +551,7 @@ export function createReviewPipeline(cfg, deps = {}) {
   const telegramNotifier = deps.notifyTelegram ?? notifyTelegram;
   const repoFiles = deps.repoFiles ?? (() => listRepoFiles());
   // Файл вызывающего кода blast-кандидата (RFC 21) — вне PR, читается отдельно от contentMap.
-  const readOutside = deps.readOutsideFile ?? ((path) => readOutsideFile(path, log));
+  const readOutside = deps.readOutsideFile ?? ((path, opts) => readOutsideFile(path, log, opts));
   // Строки файла рабочего дерева для карточек символов (RFC 14); в тестах — подмена.
   const readLines = deps.readLines ?? createLineReader();
 

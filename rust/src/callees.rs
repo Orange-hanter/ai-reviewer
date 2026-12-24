@@ -123,14 +123,22 @@ impl<'a> Source<'a> {
         Some(Source { lines: text.split('\n').collect(), code })
     }
 
-    /// Код ли символ с байтовой позицией `at` в строке `line`.
+    /// Код ли непробельный символ с байтовой позицией `at` в строке `line`.
     fn is_live(&self, line: usize, at: usize) -> bool {
         let raw = self.lines[line];
-        self.code[line].chars().nth(raw[..at].chars().count()) == raw[at..].chars().next()
+        let ch = raw[at..].chars().next().filter(|ch| !ch.is_whitespace());
+        ch.is_some() && self.code[line].chars().nth(raw[..at].chars().count()) == ch
+    }
+
+    /// Строка без комментариев; литералы на месте.
+    fn uncommented(&self, line: usize) -> String {
+        let pairs = self.lines[line].chars().zip(self.code[line].chars());
+        pairs.map(|(raw, code)| if code == ' ' { ' ' } else { raw }).collect()
     }
 }
 
-/// Локальное имя → откуда оно импортировано.
+/// Локальное имя → откуда оно импортировано. Имя, связанное с двумя модулями, получает пустой
+/// `spec`: пути для него нет.
 fn imports(src: &Source, python: bool) -> HashMap<String, Import> {
     static JS: OnceLock<Regex> = OnceLock::new();
     static REQUIRE: OnceLock<Regex> = OnceLock::new();
@@ -139,7 +147,11 @@ fn imports(src: &Source, python: bool) -> HashMap<String, Import> {
     let mut out = HashMap::new();
     let mut add = |local: &str, name: &str, spec: &str| {
         if !local.is_empty() && local.chars().all(is_word) {
-            out.insert(local.to_string(), Import { spec: spec.to_string(), name: name.to_string() });
+            let import = Import { spec: spec.to_string(), name: name.to_string() };
+            let known = out.entry(local.to_string()).or_insert_with(|| import.clone());
+            if *known != import {
+                known.spec.clear();
+            }
         }
     };
     let mut i = 0;
@@ -147,15 +159,20 @@ fn imports(src: &Source, python: bool) -> HashMap<String, Import> {
         let line = lines[i];
         let start = i;
         i += 1;
-        let opens = if python { line.starts_with("from ") } else { line.starts_with("import") || line.contains("require(") };
-        if !opens || line.len() > 2_000 || !src.is_live(start, 0) {
+        // место, которое обязано быть кодом, а не комментарием или литералом
+        let opens = match (python, line.starts_with("import"), line.find("require(")) {
+            (true, ..) => line.starts_with("from ").then_some(0),
+            (false, true, _) => Some(0),
+            (false, false, at) => at,
+        };
+        if line.len() > 2_000 || !opens.is_some_and(|at| src.is_live(start, at) && src.is_live(start, indent(line))) {
             continue;
         }
-        let mut stmt = line.trim().to_string();
+        let mut stmt = src.uncommented(start).trim().to_string();
         let done = |s: &str| if python { !s.contains('(') || s.contains(')') } else { s.contains('\'') || s.contains('"') };
         while !done(&stmt) && i < lines.len() && i - start < MAX_IMPORT_LINES {
             stmt.push(' ');
-            stmt.push_str(lines[i].split(if python { "#" } else { "//" }).next().unwrap_or("").trim());
+            stmt.push_str(src.uncommented(i).trim());
             i += 1;
         }
         let (clause, spec) = if python {
@@ -753,6 +770,30 @@ mod tests {
         let text = show(live, server).text;
         assert!(text.contains("9: app.use('/api/pos', e);"), "{text}");
         assert!(!["a);", "b);", "c);"].iter().any(|s| text.contains(&format!("'/api/pos', {s}"))), "{text}");
+    }
+
+    #[test]
+    fn commented_out_import_does_not_redirect() {
+        let good = "export function guard() {\n  live();\n}\n";
+        let bad = "export function guard() {\n  decoy();\n}\n";
+        let text = |head: &str| {
+            let src = format!("{head}\nguard();\n");
+            let at = src.lines().count();
+            let mut inp = input(vec![candidate("src/a.ts", at, "x")], &[("src/a.ts", &src), ("src/good.ts", good), ("src/bad.ts", bad)]);
+            run(&mut inp).text
+        };
+        for head in [
+            "const { guard } = require('./good');\n/*\n  const { guard } = require('./bad');\n*/",
+            "import { // } from './bad'\n  guard } from './good';",
+            "import { /* } from './bad' */ guard } from './good';",
+            "import {\n  guard, /* x\n  } from './bad' */\n} from './good';",
+            "const doc = \"const { guard } = require('./bad')\";\nimport { guard } from './good';",
+        ] {
+            let text = text(head);
+            assert!(text.contains("live();") && !text.contains("decoy"), "{head}\n→ {text}");
+        }
+        // имя связано с двумя модулями — не выбираем
+        assert_eq!(text("import { guard } from './good';\n  const { guard } = require('./bad');"), "");
     }
 
     #[test]

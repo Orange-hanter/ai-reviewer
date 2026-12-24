@@ -454,7 +454,9 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
 pub fn mask(text: &str, lang: Lang) -> Option<String> {
     const LITERAL: char = '\u{E000}';
     let c: Vec<char> = text.chars().collect();
-    if c.iter().any(|ch| matches!(ch, '\u{2028}' | '\u{2029}' | '\u{c}')) {
+    // Одиночный `\r` кончает строку (и `//`) для языка, но не для диффа.
+    let lone_cr = |i: usize| c[i] == '\r' && c.get(i + 1) != Some(&'\n');
+    if (0..c.len()).any(|i| matches!(c[i], '\u{2028}' | '\u{2029}' | '\u{c}') || lone_cr(i)) {
         return None;
     }
     let mut out: Vec<char> = Vec::with_capacity(c.len());
@@ -565,6 +567,8 @@ mod tests {
         for text in ["`", "// {/*", "' {/* '", "/* <b> */", "` {x} `"] {
             assert!(mask(&page(text), Lang::Jsx).is_none(), "{text}");
         }
+        assert!(mask("a(); // x\r/*\nb();\n*/\n", Lang::Ts).is_none(), "одиночный CR кончает `//`");
+        assert!(mask("a(); // x\r\nb();\r\n", Lang::Ts).is_some());
         assert!(mask("const a = `;\n", Lang::Ts).is_none());
         assert!(mask("const a = 1; /* x\n", Lang::Ts).is_none());
     }
