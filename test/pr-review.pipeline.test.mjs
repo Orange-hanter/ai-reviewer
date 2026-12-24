@@ -218,6 +218,32 @@ test('pipeline: prescanBlock=false с severity critical → не блокиру�
   assert.equal(code, 0, 'critical prescan без prescanBlock не блокирует');
 });
 
+test('pipeline: в одной корзине advisory-prescan и LLM-блокер → exit code, sticky и verdict согласны (GATE-002)', async () => {
+  // Prescan идёт в кластере первым и сам не блокирует: набор блокирующих кластеров, взятый
+  // по первой находке группы, был бы пуст при exit 1 — sticky писал бы «есть замечания».
+  const major = (model) => ({
+    model, summary: 's', verdict: 'changes_requested',
+    findings: [{ file: 'foo.ts', line: 3, severity: 'major', title: 'реальный баг', body: 'null pointer', confidence: 0.9, model }],
+  });
+  const prescanFindings = [
+    { file: 'foo.ts', line: 2, severity: 'minor', title: 'style', body: 'x',
+      model: 'eslint', confidence: 0.95, prescan: true, prescanBlock: false },
+  ];
+  const dir = await mkdtemp(join(tmpdir(), 'pr-review-obs-'));
+  try {
+    const { code, calls } = await runPipeline({
+      diff: CODE_DIFF, reviews: [major('m1'), major('m2')], prescanFindings, observabilityDir: dir,
+    });
+    assert.equal(code, 1);
+    assert.ok(calls.upsertSticky[0].includes('Merge заблокирован'), 'sticky говорит то же, что exit code');
+    const records = (await readFile(join(dir, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    const verdict = records.find((r) => r.type === 'verdict');
+    assert.equal(verdict.blocked, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('pipeline: prescanBlock=true с severity minor → не блокирует (severity не в blockOn)', async () => {
   const reviews = [
     { model: 'm1', error: 'Ollama 500: boom internal detail' },
