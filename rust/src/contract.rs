@@ -300,26 +300,28 @@ fn binding(item: &str) -> Option<(&str, &str)> {
     Some((w.first()?, w.last()?))
 }
 
+/// Имена инструкции `import` с их записью и источником. Форма не распознана целиком — каждое
+/// слово инструкции считается именем и сравнивается весь её текст.
 fn imports(raw: &str, lang: Lang) -> Vec<(String, String)> {
-    let text = normalize(raw, lang);
-    let (list, source) = if lang == Lang::Py {
-        match raw.strip_prefix("from").and_then(|r| r.split_once(" import")) {
-            Some((source, list)) => (list, source.trim()),
-            None => (raw.trim_start_matches("import"), ""),
-        }
-    } else {
-        let Some((list, source)) = raw.trim_start_matches("import").rsplit_once("from") else {
-            return Vec::new();
-        };
-        (list, source.trim().trim_end_matches(';'))
+    static JS: OnceLock<Regex> = OnceLock::new();
+    static PY: OnceLock<Regex> = OnceLock::new();
+    // кавычки пути закодированы лексером (E000 + код символа)
+    let js = JS.get_or_init(|| {
+        Regex::new(r"^import\b([\w$\s,{}*]*)\bfrom\s*([\x{E022}\x{E027}][\w$\x{E000}-\x{E07F}]*)\s*;?\s*$").unwrap()
+    });
+    let py = PY.get_or_init(|| Regex::new(r"^from[ \t]+([.\w]+)[ \t]+import[ \t]*(?:\(([\w\s,*]*)\)|([\w \t,*]*))\s*$").unwrap());
+    let parsed = match lang {
+        Lang::Py => py.captures(raw).map(|m| (m.get(2).or(m.get(3)).map_or("", |g| g.as_str()), m.get(1).map_or("", |g| g.as_str()))),
+        _ => js.captures(raw).map(|m| (m.get(1).map_or("", |g| g.as_str()), m.get(2).map_or("", |g| g.as_str()))),
     };
-    // за импортом в том же куске бывают инструкции — тогда сравнивается кусок целиком
-    let whole = source.contains('\n') || (lang == Lang::Py && raw.trim_end().contains('\n') && !raw.contains('('));
-    list.split([',', '{', '}', '(', ')'])
-        .filter_map(|item| {
-            let (_, local) = binding(item)?;
-            let entry = if whole { text.clone() } else { format!("{} {source}", words(item).collect::<Vec<_>>().join(" ")) };
-            Some((local.to_string(), entry))
+    let Some((list, source)) = parsed else {
+        let text = normalize(raw, lang);
+        return words(raw).map(|w| (w.to_string(), text.clone())).collect();
+    };
+    list.split([',', '{', '}'])
+        .flat_map(|item| {
+            let entry = format!("{} {source}", words(item).collect::<Vec<_>>().join(" "));
+            words(item).map(move |w| (w.to_string(), entry.clone())).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -751,5 +753,57 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             assert_eq!(change(old, "export function f() {}\n", "f"), Change::Signature, "{old}");
         }
         assert_eq!(change("export const a = 1;\n", "export const a = 1;\nexport function f() {}\n", "f"), Change::Added);
+    }
+
+    #[test]
+    fn ambiguous_line_ends_slashes_and_strings_do_not_hide_code() {
+        for body in [
+            // конец строки для языка, но не для диффа
+            "export function f(s) {\n  // x\u{2028}  g(@);\n}\n",
+            "export function f(s) {\n  // x\r  g(@);\n}\n",
+            // деление, похожее на регулярку, и регулярка, похожая на деление
+            "export function f(s) {\n  s++ / 2; g('/*'); g(@); g('*/');\n}\n",
+            "export function f(s) {\n  s.return / 2; g(@); // a / b\n}\n",
+            "export function f(s) {\n  s! / 2 /* / */ + g(@) /* */;\n}\n",
+            "export function f(s) {\n  if (s) / b // g(@)\n}\n",
+            "export function f(s) {\n  return `${s++ / 2 + '`' + g(@)}`;\n}\n",
+            // комментарий перед `/` не решает, регулярка ли это
+            "export function f(s) {\n  s // =\n  / 2; g('/*', @); g('*/');\n}\n",
+            // скобка в регулярке не закрывает функцию
+            "export function f(s) {\n  if (s) /}/.test(s);\nconst x = @;\n  if (s) /{/.test(s);\n}\n",
+        ] {
+            assert_ne!(hidden("a.ts", body), Change::Unchanged, "{body}");
+        }
+        for body in [
+            "export const f = () => <p>\n  it's {'//'} {g(@)}\n</p>;\n",
+            "export function f() {\n  return <p>it's {x && <b>it's</b>}\n  {g(@)}</p>;\n}\n",
+            "export function f() {\n  return <p>it's {`\nconst x = @;\n`} it's }</p>;\n}\n",
+        ] {
+            assert_ne!(hidden("a.tsx", body), Change::Unchanged, "{body}");
+        }
+        for body in [
+            "def f(d):\n    return f\"\"\"{ \"\"\" # \"\"\" }\"\"\" + g(@)\n",
+            "def f(d):\n    x = f\"\"\"{d[\"\"\"a\"\"\"]}\n    \"\"\"  # {g(@)}\n    return f\"{d['#']}\" + g(@)\n",
+            "def f(d):\n    return rf\"\\{d[\"#\"]}\" + g(@)\n",
+        ] {
+            assert_ne!(hidden("a.py", body), Change::Unchanged, "{body}");
+        }
+    }
+
+    #[test]
+    fn import_source_with_from_in_path_is_compared() {
+        for import in [
+            "import { g } from './from@';\n",
+            "import g from './a-from-@';\n",
+            "import g = require('./g@');\n",
+            "import { g } from './g' with { type: '@' };\n",
+        ] {
+            let body = format!("{import}export function f() {{\n  return g();\n}}\n");
+            assert_eq!(hidden("a.ts", &body), Change::Body, "{import}");
+        }
+        for import in ["from .g@ import g\n", "from . import g@ as g\n", "import g@ as g\n", "from .g import (\n    g@ as g,\n)\n"] {
+            let body = format!("{import}\ndef f():\n    return g()\n");
+            assert_eq!(hidden("a.py", &body), Change::Body, "{import}");
+        }
     }
 }

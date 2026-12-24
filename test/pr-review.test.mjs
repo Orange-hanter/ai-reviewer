@@ -2359,7 +2359,11 @@ test('findCallLines: вызов с аргументами типа; symbolMentio
   for (const text of ['export default function foo() {}', 'export default memo(foo);', 'export { foo as bar };', 'module.exports = foo;']) {
     assert.equal(exportedUnderOtherName(text, 'foo'), true, text);
   }
-  assert.equal(exportedUnderOtherName('export function foo() {}\nexport default bar;', 'foo'), false);
+  for (const text of ['function foo() {}\nexport default {\n  foo,\n};', 'function foo() {}\nexport const bar = foo;', 'function foo() {}\nmodule.exports = {\n  foo };']) {
+    assert.equal(exportedUnderOtherName(text, 'foo'), true, text);
+  }
+  assert.equal(exportedUnderOtherName('export function foo() {}\nexport const x = foo(1);', 'foo'), false);
+  assert.equal(exportedUnderOtherName('export default bar;', 'foo'), false, 'модуль без символа');
 });
 
 test('findCallLines: аннотация типа — использование, строка импорта — нет (BLV-011)', () => {

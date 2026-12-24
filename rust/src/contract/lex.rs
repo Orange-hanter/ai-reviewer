@@ -3,13 +3,15 @@
 //! Текст диффа пишет автор PR, а результат решает, увидит ли verifier находку, поэтому ошибка
 //! разбора допустима только в одну сторону. Комментарий вырезается, лишь когда его начало
 //! однозначно; иначе он остаётся в тексте и сравнивается как код. Файл, где границы литералов не
-//! определить (незакрытый шаблон, непарные скобки), не разбирается вовсе — `None`.
+//! определить (незакрытый шаблон, непарные скобки, `/` — то ли деление, то ли регулярка со
+//! скобкой или кавычкой), не разбирается вовсе — `None`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     /// `.ts`, `.mjs` и подобные: JSX в них быть не может.
     Ts,
-    /// `.tsx`, `.jsx`, `.js`: в тексте JSX `/*`, `//` и кавычки — просто текст.
+    /// `.tsx`, `.jsx`, `.js`: в тексте JSX `/*`, `//` и кавычки — просто текст, а отличить его от
+    /// кода без грамматики нельзя. Комментарии здесь не вырезаются никогда.
     Jsx,
     Py,
 }
@@ -66,20 +68,45 @@ fn string_end(c: &[char], start: usize) -> Result<usize, usize> {
     Err(i.min(c.len()))
 }
 
-/// Конец регулярки, если `/` в `c[start]` её открывает: по предыдущему значащему символу и
-/// закрывающему `/` вне класса в той же строке.
-fn regex_end(c: &[char], start: usize) -> Option<usize> {
-    let before = c[..start].iter().rposition(|ch| !ch.is_whitespace());
-    if let Some(p) = before {
-        if is_word(c[p]) {
-            let from = c[..p].iter().rposition(|&ch| !is_word(ch)).map_or(0, |k| k + 1);
-            let word: String = c[from..=p].iter().collect();
-            if !matches!(word.as_str(), "return" | "typeof" | "case" | "in" | "of" | "delete" | "void" | "throw" | "else" | "do" | "yield" | "await") {
-                return None;
+enum Slash {
+    /// Регулярка, конец — за флагами не следим.
+    Regex(usize),
+    Division,
+    /// Может быть и тем и другим, но на границы литералов и скобок это не влияет.
+    Unsure,
+}
+
+/// Что открывает `/` в `c[start]`; `before` — предшествующий код с конца. `None` — неясно, и от
+/// ответа зависит разбор остатка строки.
+fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option<Slash> {
+    let mut before = before.skip_while(|ch| ch.is_whitespace()).peekable();
+    let prev = before.peek().copied();
+    let regex_expected = match prev {
+        None => Some(true),
+        Some(ch) if is_word(ch) => {
+            let mut word: Vec<char> = Vec::new();
+            while let Some(w) = before.next_if(|&w| is_word(w)) {
+                word.push(w);
             }
-        } else if !"(,=:[!&|?{;+-*%~^>".contains(c[p]) {
-            return None;
+            let word: String = word.iter().rev().collect();
+            match word.as_str() {
+                _ if before.peek() == Some(&'.') => Some(false),
+                "return" | "typeof" | "case" | "delete" | "void" | "throw" | "else" => Some(true),
+                "in" | "of" | "do" | "yield" | "await" => None,
+                _ => Some(false),
+            }
         }
+        Some('>') => {
+            before.next();
+            if before.peek() == Some(&'=') { Some(true) } else { None }
+        }
+        Some(']') => Some(false),
+        Some(ch) if "(,=:[&|?{;~^".contains(ch) => Some(true),
+        // `)`, `}`, `++`, `--`, `!` после выражения, конец литерала
+        _ => None,
+    };
+    if regex_expected == Some(false) {
+        return Some(Slash::Division);
     }
     let mut class = false;
     let mut i = start + 1;
@@ -88,12 +115,24 @@ fn regex_end(c: &[char], start: usize) -> Option<usize> {
             '\\' => i += 1,
             '[' => class = true,
             ']' => class = false,
-            '/' if !class => return Some(i + 1),
+            '/' if !class => break,
             _ => {}
         }
         i += 1;
     }
-    None
+    let closed = c.get(i) == Some(&'/');
+    if regex_expected == Some(true) {
+        return closed.then_some(Slash::Regex(i + 1));
+    }
+    // Граница класса сама под вопросом, поэтому смотрим весь остаток строки, где есть ещё `/`.
+    let rest = c[start + 1..].split(|&ch| ch == '\n').next().unwrap_or(&[]);
+    let Some(last) = rest.iter().rposition(|&ch| ch == '/') else {
+        return Some(Slash::Division);
+    };
+    if rest[..last].iter().any(|ch| "()[]{}'\"`\\".contains(*ch)) {
+        return None;
+    }
+    Some(Slash::Unsure)
 }
 
 /// Конец шаблонной строки вместе со вложенными `${…}`; `None` — границу не определить.
@@ -108,6 +147,7 @@ fn template_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
             '`' => return Some(i + 1),
             '$' if c.get(i + 1) == Some(&'{') => {
                 i += 2;
+                let expr = i;
                 let mut depth = 1;
                 while depth > 0 {
                     match *c.get(i)? {
@@ -122,12 +162,14 @@ fn template_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
                             continue;
                         }
                         '/' if matches!(c.get(i + 1), Some('/' | '*')) => return None,
-                        '/' => {
-                            if let Some(end) = regex_end(c, i) {
+                        '/' => match slash(c[expr..i].iter().rev().copied(), c, i)? {
+                            Slash::Regex(end) => {
                                 i = end;
                                 continue;
                             }
-                        }
+                            Slash::Division => {}
+                            Slash::Unsure => return None,
+                        },
                         _ => {}
                     }
                     i += 1;
@@ -139,15 +181,72 @@ fn template_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
     None
 }
 
+/// Конец строки Python; `None` — границу не определить. В f- и t-строке поля `{…}` разбираются
+/// отдельно: с 3.12 внутри них допустимы те же кавычки.
+fn py_string_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
+    if nesting > MAX_NESTING {
+        return None;
+    }
+    let q = c[start];
+    let from = c[..start].iter().rposition(|&p| !is_word(p)).map_or(0, |k| k + 1);
+    let fields = c[from..start].iter().any(|p| matches!(p, 'f' | 'F' | 't' | 'T'));
+    let len = if c.get(start + 1) == Some(&q) && c.get(start + 2) == Some(&q) { 3 } else { 1 };
+    let mut i = start + len;
+    loop {
+        let ch = *c.get(i)?;
+        if ch == q && (len == 1 || c.get(i..i + 3) == Some(&[q; 3])) {
+            return Some(i + len);
+        }
+        match ch {
+            '\n' if len == 1 => return None,
+            '\\' if fields && c.get(i + 1) == Some(&'{') => return None,
+            '\\' => i += 2,
+            '{' if fields && c.get(i + 1) == Some(&'{') => i += 2,
+            '{' if fields => {
+                i += 1;
+                let mut depth = 1;
+                while depth > 0 {
+                    match *c.get(i)? {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        '#' | '\\' => return None,
+                        '\n' if len == 1 => return None,
+                        '"' | '\'' => {
+                            i = py_string_end(c, i, nesting + 1)?;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Скобки внутри куска парны: если он на деле не литерал, счёт глубины не собьётся.
+fn balanced(part: &[char]) -> bool {
+    let mut depth = 0i64;
+    for ch in part {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
+}
+
 struct Out {
     text: String,
     top: Vec<bool>,
     depth: i64,
-    /// Последний значащий символ кода.
-    prev: Option<char>,
-    /// В этой строке был `/`, который мог открыть нераспознанную регулярку, либо f-строка.
+    /// В этой строке был `/`, о котором неясно, деление это или регулярка.
     doubt: bool,
-    line_start: bool,
 }
 
 impl Out {
@@ -159,37 +258,23 @@ impl Out {
         }
         self.text.push(ch);
         if ch == '\n' {
-            self.top.push(self.depth <= 0);
+            self.top.push(self.depth == 0);
             self.doubt = false;
-            self.line_start = true;
-            return;
-        }
-        self.line_start = false;
-        if !ch.is_whitespace() {
-            self.prev = Some(ch);
         }
     }
 
     fn literal(&mut self, part: &[char]) {
         self.text.extend(part.iter().map(|&ch| literal(ch)));
-        self.prev = part.last().copied().or(self.prev);
-        self.line_start = false;
-    }
-
-    /// Комментарий здесь — точно комментарий?
-    fn comment_is_certain(&self, lang: Lang) -> bool {
-        if self.doubt {
-            return false;
-        }
-        lang != Lang::Jsx
-            || self.prev == Some('{')
-            || (self.depth <= 0 && self.line_start && matches!(self.prev, None | Some(';' | '}')))
     }
 }
 
 pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
-    let c: Vec<char> = text.chars().collect();
-    let mut out = Out { text: String::new(), top: vec![true], depth: 0, prev: None, doubt: false, line_start: true };
+    let c: Vec<char> = text.replace("\r\n", "\n").chars().collect();
+    // Для языка это конец строки (и комментария), для диффа — обычный символ.
+    if c.iter().any(|ch| matches!(ch, '\r' | '\u{2028}' | '\u{2029}' | '\u{c}')) {
+        return None;
+    }
+    let mut out = Out { text: String::new(), top: vec![true], depth: 0, doubt: false };
     let line_end = |from: usize| c[from..].iter().position(|&ch| ch == '\n').map_or(c.len(), |n| from + n);
     let mut i = 0;
     while i < c.len() {
@@ -206,28 +291,19 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
             _ => None,
         };
         if let Some(end) = comment {
-            if out.comment_is_certain(lang) {
+            if lang != Lang::Jsx && !out.doubt {
                 out.text.push(' ');
             } else {
+                if !balanced(&c[i..end]) {
+                    return None;
+                }
                 out.literal(&c[i..end]);
             }
             i = end;
             continue;
         }
         let end = match ch {
-            '"' | '\'' if lang == Lang::Py => {
-                let from = c[..i].iter().rposition(|&p| !is_word(p)).map_or(0, |k| k + 1);
-                out.doubt |= c[from..i].iter().any(|p| matches!(p, 'f' | 'F' | 't' | 'T'));
-                if next == Some(ch) && c.get(i + 2) == Some(&ch) {
-                    let mut k = i + 3;
-                    while c.get(k..k + 3)? != [ch; 3] {
-                        k += if c[k] == '\\' { 2 } else { 1 };
-                    }
-                    Some(k + 3)
-                } else {
-                    Some(string_end(&c, i).ok()?)
-                }
-            }
+            '"' | '\'' if lang == Lang::Py => Some(py_string_end(&c, i, 0)?),
             '"' | '\'' => match string_end(&c, i) {
                 Ok(end) => Some(end),
                 // апостроф в тексте JSX
@@ -240,18 +316,32 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
                 }
                 Some(template_end(&c, i, 0)?)
             }
-            '/' if lang != Lang::Py => {
-                let end = regex_end(&c, i);
-                out.doubt |= end.is_none();
-                end
-            }
+            '/' if lang == Lang::Ts => match slash(out.text.chars().rev(), &c, i)? {
+                Slash::Regex(end) => Some(end),
+                Slash::Division => None,
+                Slash::Unsure => {
+                    out.doubt = true;
+                    None
+                }
+            },
+            // `</p>` и `<br />` — не деление и не регулярка; остальное проверит `balanced`
+            '/' if lang == Lang::Jsx => match slash(out.text.chars().rev(), &c, i) {
+                Some(Slash::Regex(end)) => Some(end),
+                _ => None,
+            },
             _ => None,
         };
         if let Some(end) = end {
+            if lang == Lang::Jsx && !balanced(&c[i..end]) {
+                return None;
+            }
             out.literal(&c[i..end]);
             i = end;
         } else {
             out.code(ch);
+            if out.depth < 0 {
+                return None;
+            }
             i += 1;
         }
     }

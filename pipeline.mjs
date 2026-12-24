@@ -208,11 +208,11 @@ async function runVerifierStage(allFindings, {
     // имени в файле нет вовсе (ребро графа — на модуль, а не на символ), либо сигнатура прежняя и
     // имя стоит только в импорте. Файл вне PR, так что подогнать его текст автор PR не может.
     const dropped = new Set();
+    const modules = [...extractFileDiffSections(annotated).values(), ...contentMap.values()];
     const nothingToCheck = (f) => {
       const mention = symbolMention(outside.get(f.file), f.blastSymbol);
       if (mention === 'import') return f.blastChange === 'body';
-      return mention === 'absent'
-        && ![annotated, ...contentMap.values()].some((text) => exportedUnderOtherName(text, f.blastSymbol));
+      return mention === 'absent' && !modules.some((text) => exportedUnderOtherName(text, f.blastSymbol));
     };
     for (const f of allFindings) {
       if (f.source !== BLAST_FINDING_SOURCE || !outside.has(f.file) || !f.blastSymbol) continue;
