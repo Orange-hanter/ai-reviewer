@@ -4,7 +4,7 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-12-11
+last_updated: 2026-12-24
 audience: [next-session-agent, maintainers]
 ---
 
@@ -12,6 +12,16 @@ audience: [next-session-agent, maintainers]
 
 Живой лог решений и прогонов. Релизы по SemVer — в [CHANGELOG.md](../../CHANGELOG.md).
 Сессионные отчёты — в [log/](log/). RFC пишутся **до** кода; этот журнал — что случилось после.
+
+## 2026-12-24 — auto-triage выключен в CI (REL-005)
+
+**Проверено:** на #69 движок с исправленным логином (`08fa6ee`) узнал свою нить с ответом и
+решил её закрыть; GitHub отказал: `Resource not accessible by integration`. Права job'а —
+`contents: read`, `pull-requests: write`.
+
+**Решение:** `REVIEW_AUTO_TRIAGE: '0'` в нашем workflow и в шаблоне, а не `contents: write`:
+в шаблоне тот же job запускает eslint на коде PR. До auto-triage доходят только нити с
+ответами — остальные раньше удаляет `deleteStaleInline`. Дефолт движка не менялся.
 
 ## 2026-12-11 — 0.8.4
 
