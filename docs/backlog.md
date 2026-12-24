@@ -67,12 +67,9 @@ FP-learning-loop» пуста — конкурентов в ней нет; ри�
    effort для каждой модели — `LLM_MODEL_SETTINGS`; эксперимент на gold не прогнан, дефолт
    остаётся консервативным (`low`).
 
-7. **Auto-triage и доверенный автор.** `lib/triage.mjs` сверяет автора треда по GraphQL
-   `author.login`, а GraphQL отдаёт логин бота без суффикса `[bot]` (`github-actions`), и
-   `user.type` в треде нет. С дефолтом `github-actions[bot]` проверка, вероятно, не проходит
-   никогда — auto-triage молча пропускает все треды (`untrusted_author`). Плюс пустой
-   `REVIEW_TRUSTED_AUTHORS=` там не откатывает, а подставляет дефолт. Проверить на живом PR,
-   нормализовать суффикс в одном месте (`isTrustedReviewAuthor`) и в Rust-порте `triage.rs`.
+7. ✅ **Auto-triage и доверенный автор** (REL-005): логин бота из GraphQL приводится к форме
+   REST (`graphqlAuthorLogin`), пустой `REVIEW_TRUSTED_AUTHORS=` не подменяется дефолтом.
+   Открыто: проверить на живом PR, хватает ли `resolveReviewThread` прав `contents: read`.
 
 ## B. Качество вердикта
 

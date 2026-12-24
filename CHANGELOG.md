@@ -10,6 +10,13 @@ last_updated: 2026-11-17
 
 ## Unreleased
 
+- fix: auto-triage узнаёт свои нити (REL-005). GraphQL отдаёт автора-бота без суффикса
+  (`github-actions`), allowlist записан в форме REST (`github-actions[bot]`), и все нити
+  пропускались как `untrusted_author`: auto-triage не закрыл ни одной. Пустой
+  `REVIEW_TRUSTED_AUTHORS=` теперь действует и здесь. Resolve идёт раньше ответа: при нехватке
+  прав в нити не остаётся ответа о закрытии. Для потребителя: нити движка начнут закрываться
+  сами; отключить — `REVIEW_AUTO_TRIAGE=0`.
+
 - fix: у синхронных вызовов Rust-бинарей есть таймаут (REL-001). Прогон мог висеть часами:
   бинарь ждал конца stdin, а event loop стоял в `execFileSync`. Все 24 обёртки зовут бинарь
   через `execRustBin` (`lib/rust-bin.mjs`): 30 с (`AI_REVIEWER_RUST_TIMEOUT_MS`), один повтор с

@@ -5,6 +5,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { MARKERS } from '../lib/constants.mjs';
 import { createGithubClient, reviewSummaryBody } from '../lib/github.mjs';
+import { buildTriageContext, runAutoTriage } from '../lib/triage.mjs';
 
 const API = 'https://api.github.test';
 const CFG = {
@@ -292,4 +293,66 @@ test('github: trustedAuthors = [] (REVIEW_TRUSTED_AUTHORS=) — откат: св
     fetch: async () => jsonRes([{ id: 5, body: stickyBody(forged), user: MALLORY }]),
   });
   assert.equal((await client.readPriorStickyData()).sha, 'f');
+});
+
+// Форма ответа снята с живого PR: GraphQL отдаёт бота как `github-actions` + `__typename: Bot`.
+const threadsPage = (author) => ({
+  data: { repository: { pullRequest: { reviewThreads: {
+    nodes: [{
+      id: 'T1', isResolved: false, path: 'a.ts', line: 3,
+      comments: { nodes: [{ body: `${MARKERS.inline}\n🟡 **minor (m): old**`, author }] },
+    }],
+    pageInfo: { hasNextPage: false, endCursor: null },
+  } } } },
+});
+
+async function triageOver(author, { trustedAuthors, failOp = null } = {}) {
+  const calls = [];
+  const stats = await withFetch(async (_url, opts) => {
+    const { query } = JSON.parse(opts.body);
+    if (query.includes('reviewThreads(')) {
+      assert.match(query, /author \{ __typename login \}/);
+      return jsonRes(threadsPage(author));
+    }
+    const op = query.includes('resolveReviewThread') ? 'resolve' : 'reply';
+    calls.push(op);
+    if (op === failOp) {
+      return jsonRes({ errors: [{ message: 'Resource not accessible by integration' }] });
+    }
+    return jsonRes({ data: {} });
+  }, (client) => runAutoTriage(client, buildTriageContext({
+    allFindings: [], blockers: [], changedPaths: ['a.ts'], headSha: 'abc1234', trustedAuthors,
+  })));
+  return { stats, calls };
+}
+
+test('auto-triage: нить бота из GraphQL (логин без [bot]) закрывается', async () => {
+  const { stats, calls } = await triageOver({ __typename: 'Bot', login: 'github-actions' });
+  assert.deepEqual(stats, { resolved: 1, skipped: 0, errors: 0 });
+  assert.deepEqual(calls, ['resolve', 'reply']);
+});
+
+test('auto-triage: пользователь с логином github-actions и чужой бот — не свои', async () => {
+  for (const author of [{ __typename: 'User', login: 'github-actions' }, { __typename: 'Bot', login: 'evil' }, null]) {
+    const { stats, calls } = await triageOver(author);
+    assert.deepEqual(stats, { resolved: 0, skipped: 1, errors: 0 });
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('auto-triage: пустой allowlist (REVIEW_TRUSTED_AUTHORS=) — доверять всем', async () => {
+  const { stats } = await triageOver({ __typename: 'User', login: 'bob' }, { trustedAuthors: [] });
+  assert.equal(stats.resolved, 1);
+});
+
+test('auto-triage: resolve запрещён — ответ в нить не пишется', async () => {
+  const { stats, calls } = await triageOver({ __typename: 'Bot', login: 'github-actions' }, { failOp: 'resolve' });
+  assert.deepEqual(stats, { resolved: 0, skipped: 0, errors: 1 });
+  assert.deepEqual(calls, ['resolve']);
+});
+
+test('auto-triage: ответ не записался — нить закрыта и посчитана, ошибка тоже', async () => {
+  const { stats, calls } = await triageOver({ __typename: 'Bot', login: 'github-actions' }, { failOp: 'reply' });
+  assert.deepEqual(stats, { resolved: 1, skipped: 0, errors: 1 });
+  assert.deepEqual(calls, ['resolve', 'reply']);
 });
