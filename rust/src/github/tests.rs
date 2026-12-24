@@ -146,7 +146,7 @@ fn request_с_body_ставит_content_type() {
 }
 
 #[test]
-fn request_абсолютный_url_проходит_как_есть() {
+fn request_абсолютный_url_своего_origin_проходит_как_есть() {
     let server = fake_server(|_| Some(json_res(json!([]))));
     let mut req = base_req(&server.api, "");
     req.path = format!("{}/custom/path", server.api);
@@ -431,4 +431,76 @@ fn transient_исчерпание_попыток_отдаёт_ошибку_со_
     assert_eq!(err.status, Some(503));
     assert!(!err.networky, "исчерпанные ретраи отдают НЕ-сетевую ошибку со статусом");
     assert_eq!(reqs(&server).len(), 3, "попытка + httpRetries=2");
+}
+
+// --- Токен и обрыв тела ---
+
+#[test]
+fn sec_link_на_чужой_хост_не_получает_токен() {
+    // Второй сервер — «чужой хост» на другом порту (другой origin).
+    let foreign = fake_server(|_| Some(json_res(json!([{"id": 99}]))));
+    let foreign_api = foreign.api.clone();
+    let server = fake_server(move |_| {
+        let link = format!("<{foreign_api}/steal?page=2>; rel=\"next\"");
+        Some((200, vec![("Link".to_string(), link)], serde_json::to_vec(&json!([{"id": 1}])).unwrap()))
+    });
+    let err = gh_list(&base_req(&server.api, "/repos/o/r/issues/7/comments")).unwrap_err();
+    assert!(reqs(&foreign).is_empty(), "Bearer-токен ушёл на чужой origin: {:?}", reqs(&foreign));
+    assert!(err.error.contains("чужой origin"), "{}", err.error);
+    assert_eq!(err.status, None);
+    assert!(!err.networky, "отказ по origin не ретраится");
+}
+
+#[test]
+fn sec_абсолютный_path_на_чужой_хост_отклоняется() {
+    let foreign = fake_server(|_| Some(json_res(json!({}))));
+    let server = fake_server(|_| Some(json_res(json!({}))));
+    let mut req = base_req(&server.api, "");
+    req.path = format!("{}/x", foreign.api);
+    let err = gh_raw(&req).unwrap_err();
+    assert!(reqs(&foreign).is_empty());
+    assert_eq!(
+        err.error,
+        format!("GitHub GET {}/x → чужой origin, ожидался {}: запрос с токеном не отправлен", foreign.api, server.api)
+    );
+}
+
+#[test]
+fn sec_redirect_на_чужой_хост_не_несёт_authorization() {
+    // Опровержение: reqwest снимает Authorization при редиректе на другой origin.
+    let foreign = fake_server(|_| Some(json_res(json!({"ok": true}))));
+    let target = format!("{}/landing", foreign.api);
+    let server = fake_server(move |_| Some((302, vec![("Location".to_string(), target.clone())], vec![])));
+    gh_raw(&base_req(&server.api, "/repos/o/r")).unwrap();
+    let seen = reqs(&foreign);
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].to_lowercase().contains("authorization:"), "{}", seen[0]);
+}
+
+#[test]
+fn обрыв_тела_на_2xx_это_сетевой_сбой_с_ретраем() {
+    // lib/github.mjs ghRaw: `await res.text()` внутри try — обрыв тела даёт
+    // `terminated`, это networky → повтор, а после httpRetries — throw. Пустая
+    // строка вместо ошибки превращала бы обрыв в «комментариев нет» (дубль sticky).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits2 = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { break };
+            let mut buf = [0u8; 8192];
+            let _ = conn.read(&mut buf);
+            hits2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\nConnection: close\r\n\r\n[{\"id\":1");
+            let _ = conn.flush();
+            drop(conn);
+        }
+    });
+    let mut req = base_req(&format!("http://{addr}"), "/x");
+    req.http_retries = 1;
+    let err = gh_list(&req).unwrap_err();
+    assert!(err.networky, "{}", err.error);
+    assert_eq!(err.status, None);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2, "один повтор");
 }

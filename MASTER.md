@@ -82,7 +82,7 @@ graph TD
 
 ### RFC 10 — Холодный старт MCP
 - **Описание:** матрица P/W, `.engine-root`, handshake без пайплайна, не Authenticate.
-- **Ссылка:** `📁 proposals/10-mcp-cold-start.md | 🗃️ doc:proposals_10-mcp-cold-start_md | 🔑 sha:17b7ed83442e`
+- **Ссылка:** `📁 proposals/10-mcp-cold-start.md | 🗃️ doc:proposals_10-mcp-cold-start_md | 🔑 sha:93c65c03cee8`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 11 — HTTP MCP и OAuth (черновик)
@@ -147,7 +147,7 @@ graph TD
 
 ### Changelog
 - **Описание:** SemVer-релизы и Unreleased.
-- **Ссылка:** `📁 CHANGELOG.md | 🗃️ doc:CHANGELOG_md | 🔑 sha:f9fe9030445b`
+- **Ссылка:** `📁 CHANGELOG.md | 🗃️ doc:CHANGELOG_md | 🔑 sha:0ff48cf87250`
 - **Статус:** `🟢 VERIFIED`
 
 ### README

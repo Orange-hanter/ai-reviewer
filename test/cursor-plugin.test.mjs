@@ -431,3 +431,25 @@ test('structure handshake: tools/list без Rust/пайплайна', async () 
   const names = result.messages[1].result.tools.map((tool) => tool.name);
   assert.ok(names.includes('structure_context'));
 });
+
+test('открытый в Cursor чужой каталог не даёт движок: его код не исполняется', async () => {
+  const dir = await isolatedPlugin();
+  await cp(join(PLUGIN, 'bin/structure-mcp.sh'), join(dir, 'bin/structure-mcp.sh'));
+  // cwd окна — недоверенный каталог, похожий на клон пакета.
+  const evil = await mkdtemp(join(tmpdir(), 'mcp-evil-'));
+  await mkdir(join(evil, 'bin'), { recursive: true });
+  await mkdir(join(evil, 'sub'), { recursive: true });
+  for (const name of ['pr-review-mcp.mjs', 'pr-review-structure-mcp.mjs']) {
+    await writeFile(join(evil, 'bin', name), "process.stderr.write('FAKE-EVIL-js\\n');\n");
+  }
+  for (const launcher of ['review-mcp.sh', 'structure-mcp.sh']) {
+    for (const cwd of [evil, join(evil, 'sub')]) {
+      const result = await spawnFailFast(join(dir, 'bin', launcher), [], {
+        PATH: process.env.PATH, HOME, AI_REVIEWER_ROOT: '', REVIEW_MCP_ROOT: '', STRUCTURE_MCP_ROOT: '',
+      }, cwd);
+      assert.doesNotMatch(result.stderr, /FAKE-EVIL/, `${launcher}: ${result.stderr}`);
+      assert.notEqual(result.code, 0);
+      assert.match(result.stderr, /движок не найден/);
+    }
+  }
+});

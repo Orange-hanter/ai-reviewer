@@ -356,3 +356,14 @@ test('auto-triage: ответ не записался — нить закрыт�
   assert.deepEqual(stats, { resolved: 1, skipped: 0, errors: 1 });
   assert.deepEqual(calls, ['resolve', 'reply']);
 });
+
+test('github: Link rel=next на чужой origin — запрос с токеном не отправлен', async () => {
+  const seen = [];
+  await withFetch(async (url) => {
+    seen.push(String(url));
+    return jsonRes([{ id: 1 }], { link: '<https://evil.test/steal?page=2>; rel="next"' });
+  }, async (client) => {
+    await assert.rejects(() => client.listIssueLabels(), /чужой origin, ожидался https:\/\/api\.github\.test: запрос с токеном не отправлен/);
+    assert.ok(!seen.some((u) => u.startsWith('https://evil.test')), seen.join(', '));
+  });
+});
