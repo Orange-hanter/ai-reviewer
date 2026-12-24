@@ -3,7 +3,7 @@ type: guide
 status: active
 owner: ai-reviewer
 source_of_truth: true
-last_updated: 2026-09-29
+last_updated: 2026-11-01
 ---
 
 # Конфигурация
@@ -68,7 +68,7 @@ pr-review-structure-mcp                     # stdio MCP structure-контура
 | `REVIEW_TRUSTED_AUTHORS` | `github-actions[bot]` | Логины через запятую, от которых движок пишет sticky и inline. Свой комментарий = маркер **и** автор из списка (при наличии `user.type` — только `Bot`); комментарий с маркером от другого автора не читается как прошлый прогон, не перезаписывается и не удаляется. Если отчёты пишет PAT или GitHub App — укажите его логин. Пустое значение — доверять любому автору (прежнее поведение, откат). Алиас — `REVIEW_FEEDBACK_TRUSTED_AUTHORS` |
 | `GH_TOKEN` | — | Только gold-загрузчик ([`lib/gold-fetch.mjs`](../lib/gold-fetch.mjs)): после `GITHUB_TOKEN`, перед `gh auth token`; без токена — анонимно |
 
-## Ollama / LLM
+## LLM
 
 | Переменная | Default | Описание |
 |------------|---------|----------|
@@ -91,22 +91,29 @@ pr-review-structure-mcp                     # stdio MCP structure-контура
 | `REVIEW_TEMPERATURE` | `0.4` | Consensus mode |
 | `REVIEW_SEED` | `7` | Детерминизм (где поддерживается) |
 | `REVIEW_REASONING_EFFORT` | `low` | Reasoning effort advisor-вызовов (`none` — быстрее) |
-| `REVIEW_AGGREGATOR_REASONING_EFFORT` | `low` | Reasoning effort ПЕРВОЙ попытки JSON-вызовов (агрегатор жюри, verifier). Рассуждение провайдер считает completion-токенами: замер — 1903 completion-токена на находку у `minimax-m3` против 474 у `sonnet`, вся разница — reasoning. Каскад ретраев `chatJson` (пустой content / оборванный JSON) по-прежнему уходит в `none` и этой ручкой не управляется |
+| `REVIEW_AGGREGATOR_REASONING_EFFORT` | `low` | Reasoning effort ПЕРВОЙ попытки JSON-вызовов (агрегатор жюри, verifier). Рассуждение провайдер считает completion-токенами: замер — 1903 completion-токена на находку у `minimax-m3` против 474 у `sonnet`, вся разница — reasoning. Каскад ретраев `chatJson` (пустой content / оборванный JSON) по-прежнему уходит в `none` и этой ручкой не управляется С 0.6 каскад живёт в Rust (`rust/src/llm/cascade.rs`): после `400 Reasoning is mandatory` на `none` — повтор на `low` с `max_tokens + 8000`; если первая попытка уже на `none` (`LLM_MODEL_SETTINGS`), одинаковый повтор не делается |
 | `LLM_MODEL_SETTINGS` | — | Индивидуальные настройки моделей, JSON `{"<модель>": {…}}` (RFC 20, § 6). Поля: `effort` — effort первой попытки prose-вызовов, а без `jsonEffort` и JSON-вызовов (`none\|minimal\|low\|medium\|high`); `jsonEffort` — effort JSON-вызовов (жюри, verifier); `maxTokens` — бюджет prose-вызова; `provider` — маршрутизация провайдеров OpenRouter (`order`, `ignore`, `quantizations`, `allow_fallbacks`…), уходит в запрос как есть. Модель без настроек ведёт себя по глобальным `REVIEW_*_REASONING_EFFORT`. Неизвестное поле или недопустимое значение не роняет прогон, а пишется в лог. Работает только с Rust-бинарём `llm`. Пример: `{"deepseek/deepseek-v4.1-flash":{"effort":"none"},"z-ai/glm-5.3-flash":{"effort":"low"}}` |
 | `REVIEW_PROMPT_LAYOUT` | `legacy` | `shared-prefix` — общая рамка и контекст чанка первыми, инструкция роли последней: все роли чанка делят побайтово одинаковый префикс, который провайдер может отдать из кэша. **Замер `pr-review-probe-cache` показал, что Ollama Cloud скидки за общий префикс не даёт** — включать имеет смысл только на провайдере с префиксным кэшем, проверив тем же пробником |
-| `REVIEW_HTTP_RETRIES` | `3` | Retry GitHub + Ollama |
+| `REVIEW_HTTP_RETRIES` | `3` | Retry GitHub + LLM |
 | `REVIEW_LLM_TIMEOUT_MS` | `420000` | Таймаут одной попытки LLM. 240000 обрывали половину prose-вызовов (медиана kimi — 331 с): вход оплачен, ответа нет |
 | `REVIEW_PROVIDER_CONCURRENCY` | `12` | Глобальный cap параллельных LLM-вызовов (AIMD по 429) |
 | `REVIEW_PROVIDER_PER_MODEL` | `6` | Cap параллельных вызовов на модель |
+
+**Исчерпанная квота провайдера.** 402 (кончились кредиты или лимит ключа OpenRouter) и 429
+с «usage limit / quota / credits» в теле — не rate limit: без ретраев и без снижения
+параллелизма, в sticky — «квота провайдера исчерпана» и совет пополнить квоту или сменить
+`LLM_API_KEY`/`LLM_BASE_URL`. Область (`quota_scope`, Rust): лимит бесплатной модели
+(`:free`, `free-models-per-day`) глушит только эту модель, квота ключа — все вызовы прогона.
+Запасной verifier (`REVIEW_VERIFIER_FALLBACK_MODEL`) при лимите `:free`-модели работает.
 
 ## Gate (блокировка merge)
 
 | Переменная | Default | Описание |
 |------------|---------|----------|
-| `REVIEW_BLOCK_ON` | `critical,major` | Severity → exit 1 |
+| `REVIEW_BLOCK_ON` | `critical,major` | Severity → exit 1. Находка, пониженная verifier'ом или refutation'ом (`verifierStatus`/`refutationStatus` = `downgraded*`), не блокирует при любом списке, в т.ч. с `minor`/`nit` (RFC 23, только Rust). Тот же список называют модели системные промпты жюри и verifier'а и схема refutation (Rust-бинарь `prompt`); без бинаря deprecated JS-промпт называет дефолт |
 | `REVIEW_BLOCK_SINGLE` | `critical` | Severity, которой хватает одной модели |
 | `REVIEW_CONSENSUS` | `1` (moa) / `2` (consensus) | Мин. моделей с находкой уровня блока в кластере (корзина `file|floor((line-1)/3)`), чтобы major стал блокером; остальное находка набирает сама (RFC 17). В `moa` всегда `1` (значение зажимается); в `consensus` — не больше числа моделей |
-| `REVIEW_CONFIDENCE_MIN` | `0.8` | Блок только при собственной confidence находки ≥ порога (уверенность соседа по кластеру не засчитывается, RFC 17) |
+| `REVIEW_CONFIDENCE_MIN` | `0.8` | Блок только при собственной confidence находки ≥ порога (уверенность соседа по кластеру не засчитывается, RFC 17). Порог T уходит и в промпт жюри: правило блока, потолок для синтаксических претензий и шкала confidence, перестроенная на T (`[T+(1−T)/2, 1]` — путь отказа прослежен, `[T, …)` — известный паттерн, `[0.5, T)` — риск, не блокер). Без Rust-бинаря `prompt` промпт называет 0.8 |
 | `REVIEW_LLM_REQUIRED` | `1` | Полный аутедж LLM блокирует merge (fail-closed); `0` — старое fail-open. Тот же рычаг для сбоя verifier'а при находках уровня блока (RFC 18) и для частей PR, не отревьюенных ни одной моделью из-за сбоя (RFC 19): `1` — degraded-блок, `0` — merge проходит с заметкой. Пропуск частей по тайм-бюджету — только заметка |
 | `REVIEW_INLINE_ON` | `critical,major` | Severity, которым положен inline (см. actionability) |
 | `REVIEW_STRICT` | `0` (или `strict: true` профиля) | Строгий гейт: находка уровня блока блокирует, только если она сама от prescan или с `verifierStatus: verified`; то же условие для inline блокер-severity; advisory в строку не поднимаются и к verifier'у по доказуемости не допускаются. Включается env **или** профилем: `0` в env профильный `strict` не выключает |
@@ -130,7 +137,7 @@ pr-review-structure-mcp                     # stdio MCP structure-контура
 | Переменная | Default | Описание |
 |------------|---------|----------|
 | `REVIEW_VERIFIER` | `1` | Второй проход по кандидатам в блокеры |
-| `REVIEW_VERIFIER_MODEL` | `deepseek-v4-pro` | Модель-судья (вне пула advisors) |
+| `REVIEW_VERIFIER_MODEL` | `mimo-v2.6-pro` | Модель-судья (вне пула advisors) |
 | `REVIEW_VERIFIER_FALLBACK_MODEL` | — | Запасная модель verifier'а: любой сбой основной (сеть, лимит бесплатного тарифа, сорванный JSON) отдаёт тот же батч ей вместо «verifier недоступен» (RFC 18). Пусто или равна основной — запасной нет. В observability вызов запасной помечен `fallbackFrom`. Работает только с Rust-конфигом |
 | `REVIEW_VERIFIER_MAX` | `12` | Максимум кандидатов в одном вызове verifier |
 | `REVIEW_VERIFIER_BATCHES` | `3` | Сколько вызовов verifier допустимо на прогон. Блокеры сверх `REVIEW_VERIFIER_MAX` идут следующими батчами; не влезшие в `MAX × BATCHES`, при `REVIEW_VERIFIER_STRICT=1` понижаются до minor (`verifierStatus: overflow`); не дошедшие из-за тайм-бюджета или сбоя хвостового батча — `verifierStatus: unavailable` (RFC 18) |
@@ -403,7 +410,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `REVIEW_FP_PROMOTE_MIN` | `2` | Сколько одинаковых FP → новый паттерн |
 | `REVIEW_FIXTURES_DIR` | fixtures пакета | Куда промоутить fixtures |
 | `REVIEW_GOLD_DIR` | gold пакета | Набор для shadow-прогона с LLM (`gold-public` — публичный набор) |
-| `REVIEW_GOLD_CACHE` | `.ai-review/gold-public` | Кэш диффов публичных кейсов, скачанных по пину `source.sha`; для кейсов `source.local` — ещё и деревья проекта (`trees/`) |
+| `REVIEW_GOLD_CACHE` | `.ai-review/gold-public` | Кэш диффов публичных кейсов, скачанных по пину `source.sha`. Деревья кейсов `source.local` — в `REVIEW_GOLD_TREES` |
 | `REVIEW_GOLD_REPOS` | — | Локальные клоны для кейсов `gold-private/`: `orakul=/path/Orakul,restate=/path/Restate`; имя — `source.local` кейса |
 | `REVIEW_GOLD_CHECKOUT` | `1` | `0` — кейс `source.local` гоняется без дерева проекта на `source.sha` (без окон контекста и карточек) |
 | `REVIEW_GOLD_TREES` | `$TMPDIR/ai-reviewer-gold-trees` | Куда разворачивать деревья кейсов `source.local`; вне git-репозитория, иначе graphify наследует его `.gitignore` |
@@ -412,7 +419,7 @@ rename-only, бинарь), не выбрасываются никогда.
 
 | Переменная | Default | Описание |
 |------------|---------|----------|
-| `REVIEW_AUTO_TRIAGE` | `1` | Авто-ответ и resolve на своих тредах с известным FP |
+| `REVIEW_AUTO_TRIAGE` | `1` | Resolve и авто-ответ на своих тредах: известный FP, advisory, не поднятая в инлайн, находка, не воспроизведённая в прогоне. По отчётам пользователей GitHub, мутации resolve нужен `contents: write`; без права тред остаётся открытым, ответ не пишется, в `auto_triage` растёт `errors` |
 
 ## Оформление комментариев
 
@@ -432,8 +439,11 @@ rename-only, бинарь), не выбрасываются никогда.
 JS-копии внутри обёрток deprecated (RFC 20). Откуда берутся бинари:
 
 - у потребителя — архив `ai-reviewer-bins-<target>.tar.gz` из релиза того же тега. Шаблон
-  `examples/ci/pr-review.yml` скачивает его, сверяет sha256 и распаковывает в
-  `rust/bin/`. Платформы: `linux-x64`, `linux-arm64`, `darwin-arm64`;
+  `examples/ci/pr-review.yml` скачивает его, сверяет sha256 и build provenance
+  (`gh attestation verify --signer-workflow …/release-binaries.yml --source-ref refs/tags/<тег>`)
+  и только тогда распаковывает в `rust/bin/`. Нет `gh` на раннере — шаблон ставит пиненный
+  gh 2.102.0 со сверкой sha256; проверка не прошла — бинари не ставятся, остаются JS-копии.
+  Платформы: `linux-x64`, `linux-arm64`, `darwin-arm64`;
 - у разработчика — `cargo build` в `rust/`.
 
 Без бинарей (чистый клон, пин не на тег релиза) всё работает на JS-копиях, без новых правок.
@@ -445,6 +455,7 @@ JS-копии внутри обёрток deprecated (RFC 20). Откуда бе
 |------------|-------|
 | `AI_REVIEWER_RUST_BIN_DIR` | Каталог со всеми бинарями; проверяется первым |
 | `AI_REVIEWER_<MOD>_BIN` | Путь к бинарю одного модуля вместо пути по умолчанию |
+| `AI_REVIEWER_RUST_TIMEOUT_MS` | Таймаут одного синхронного вызова бинаря, мс (по умолчанию `30000`). Зависший вызов повторяется один раз с записью в stderr, второй таймаут — ошибка, а не уход на JS: при `REVIEW_LLM_REQUIRED=1` или уже найденных блокерах merge блокируется с заметкой в sticky, при `0` проходит |
 | `AI_REVIEWER_<MOD>_FORCE_JS` | `1` — чистый JS (паритетные прогоны, отладка); другие значения не действуют |
 
 Порядок: `FORCE_JS=1` → JS; иначе `_BIN` или путь по умолчанию; файла нет → JS. Бинарь есть,

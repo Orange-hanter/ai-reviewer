@@ -171,3 +171,32 @@ test('лимит :free-модели глушит только её, платна
     assert.ok(logs.some((l) => /лимит модели исчерпан/.test(l)), logs.join('\n'));
   } finally { srv.close(); }
 });
+
+// AIR-006: OpenRouter отдаёт кэш как usage.prompt_tokens_details.cached_tokens. Нормализация
+// usage его теряла — llm_call не мог показать hit %. Проверяем оба пути: Rust-каскад и JS.
+const sseCached = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
+  + `data: ${JSON.stringify({ choices: [], usage: {
+    prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, prompt_tokens_details: { cached_tokens: 64 },
+  } })}\n\n`
+  + 'data: [DONE]\n\n';
+
+for (const forceJs of [false, true]) {
+  const name = forceJs ? 'JS' : 'Rust';
+  test(`usage: cached_tokens из prompt_tokens_details доходит до учёта (${name})`, { skip: forceJs ? false : skip }, async () => {
+    const srv = await scriptedServer([[200, sseCached('{"findings":[]}')], [200, sse('{"findings":[]}')]]);
+    const records = [];
+    const prev = process.env.AI_REVIEWER_LLM_FORCE_JS;
+    if (forceJs) process.env.AI_REVIEWER_LLM_FORCE_JS = '1';
+    try {
+      const c = client(srv.base, [], records);
+      await c.chatJson([{ role: 'user', content: 'x' }], 'm');
+      await c.chatJson([{ role: 'user', content: 'x' }], 'm');
+      assert.equal(records[0].cached_tokens, 64);
+      assert.equal(records[0].prompt_tokens, 100);
+      assert.equal('cached_tokens' in records[1], false, 'провайдер поле не отдал — его нет');
+    } finally {
+      if (prev === undefined) delete process.env.AI_REVIEWER_LLM_FORCE_JS; else process.env.AI_REVIEWER_LLM_FORCE_JS = prev;
+      srv.close();
+    }
+  });
+}

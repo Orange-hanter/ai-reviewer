@@ -109,6 +109,28 @@ fn sse_usage_total_fallback_и_отбраковка() {
 }
 
 #[test]
+fn usage_cached_tokens_первое_не_null_поле_как_в_js() {
+    let base = |extra: Value| {
+        let mut u = json!({"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105});
+        for (k, v) in extra.as_object().unwrap() {
+            u[k] = v.clone();
+        }
+        normalize_usage(&u).unwrap()
+    };
+    // OpenAI/OpenRouter
+    assert_eq!(base(json!({"prompt_tokens_details": {"cached_tokens": 64}}))["cached_tokens"], json!(64.0));
+    // null в первом поле — берём следующее (`??` пропускает null)
+    assert_eq!(base(json!({"cached_tokens": null, "prompt_cache_hit_tokens": 7}))["cached_tokens"], json!(7.0));
+    assert_eq!(base(json!({"cache_read_input_tokens": 9}))["cached_tokens"], json!(9.0));
+    // нет поля / мусор / отрицательное — поля нет, а не 0
+    assert!(base(json!({})).get("cached_tokens").is_none());
+    assert!(base(json!({"cached_tokens": "abc", "prompt_cache_hit_tokens": 3})).get("cached_tokens").is_none());
+    assert!(base(json!({"cached_tokens": -1})).get("cached_tokens").is_none());
+    // details не объект — как `?.` в JS
+    assert_eq!(base(json!({"prompt_tokens_details": 5, "cached_tokens": 2}))["cached_tokens"], json!(2.0));
+}
+
+#[test]
 fn sse_поток_без_done_дочитывается_до_eof() {
     let stream = data_line(ok_chunk("хвост без DONE"));
     assert_eq!(raw(&stream).0, "хвост без DONE");
@@ -490,10 +512,9 @@ fn chat_network_error_ретрай_затем_успех() {
 
 #[test]
 fn chat_connection_refused_это_networky_ошибка() {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_url = format!("http://{}/chat/completions", probe.local_addr().unwrap());
-    drop(probe); // порт закрыт — connection refused
-    let err = chat(&base_req(&dead_url)).unwrap_err();
+    // Порт 1 вне эфемерного диапазона: `bind(…:0)` его не выдаст. Освобождённый эфемерный порт
+    // мог занять fake_server параллельного теста — и этот тест забирал чужой ответ.
+    let err = chat(&base_req("http://127.0.0.1:1/chat/completions")).unwrap_err();
     assert!(err.networky);
     assert_eq!(err.status, None);
 }

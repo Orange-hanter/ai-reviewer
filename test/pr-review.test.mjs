@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile, rm, readFile, mkdtemp, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
+import { defaultRustBin } from '../lib/rust-bin.mjs';
 import { join } from 'node:path';
 import { MARKERS, extractStickyFooterRaw } from '../lib/constants.mjs';
 
@@ -21,7 +23,7 @@ const {
   parseJsonl, aggregateMetrics, formatMetricsReport,
   parseDiffNewPath, parseDiffGitPath, unescapeGitPath, buildSummary, filterStalePriorFindings,
   filterFindingsFixedInDiff, findingFingerprint, createGraphifyClient, blastUnavailableReason, findNamespaceCalls, buildChangedFilesSection,
-  dedupeSameModelFindings, createCostTracker, formatCostStickyLine, scoreGoldCase, aggregateBenchmark,
+  dedupeSameModelFindings, createCostTracker, formatCostStickyLine, usageEventFields, scoreGoldCase, aggregateBenchmark,
   scoreFromRecord, locationMatches, DEFAULT_LOCATION_TOLERANCE,
   emitBlastRadiusFindings, resolveBlockers, normalizeFinding, setProfile, resetProfile,
   matchesKnownFalsePositive, redactSecretsForLog,
@@ -166,6 +168,8 @@ test('Graphify: пустой blast-radius различает stale graph, нер
   assert.equal(metrics.skip_reasons.no_dependents, 1);
   assert.equal(metrics.skip_reasons.graph_stale, 1);
   assert.equal(metrics.skip_reason, 'mixed');
+  // PLAT-084: имя неразрешённого символа и причина попадают в метрики плана
+  assert.deepEqual(metrics.unresolved_symbols, [{ symbol: 'unresolved', kind: 'not_found', reply: 'no_unique_match', candidates: 0, in_pr: null }]);
   assert.ok(calls.some(([bin, ...args]) => bin === 'git' && args.includes('-C')), 'git -C для freshness');
   assert.ok(calls.some(([bin, ...args]) => bin === 'gf' && args.includes('--depth') && args.includes('2')), 'передаём --depth');
 });
@@ -259,13 +263,121 @@ test('Graphify: омоним разрешается по файлу из PR — 
   assert.match(own.blocks[0], /web\/h\.py/);
 
   queries.length = 0;
-  const both = await client(['svc/a.py', 'svc/c.py']);
-  assert.deepEqual(queries, ['update'], 'оба омонима в PR — не угадываем');
-  assert.equal(both.metrics.skip_reasons.symbol_unresolved, 1);
-
-  queries.length = 0;
   await client(null);
   assert.deepEqual(queries, ['update'], 'без путей PR — прежнее поведение');
+});
+
+// PLAT-084: `register` объявлен в трёх файлах PR сразу. Все три узла изменены этим PR —
+// чужого seed среди них нет, поэтому спрашиваем по id каждого и объединяем зависимых.
+test('Graphify: омоним в нескольких файлах PR — запрос по id каждого, зависимые объединяются', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'svc_a_register', label: 'register()', source_file: 'svc/a.ts', community: 1 },
+      { id: 'svc_b_register', label: 'register()', source_file: 'svc/b.ts', community: 1 },
+      { id: 'svc_c_register', label: 'register()', source_file: 'svc/c.ts', community: 1 },
+    ],
+    links: [],
+  });
+  const queries = [];
+  const replies = {
+    register: "Ambiguous: 'register' matches 3 nodes in different files.\n",
+    svc_a_register: '- main() [calls] app/index.ts:L10\n',
+    svc_b_register: '- boot() [calls] app/boot.ts:L3\n- main() [calls] app/index.ts:L11\n',
+  };
+  const { blocks, metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => {
+      if (bin !== 'gf') return { stdout: 'abcdef12' };
+      queries.push(args[1]);
+      return { stdout: replies[args[1]] ?? 'No affected nodes found.\n' };
+    },
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '# Graph Report\n- Built from commit: `abcdef12`\n'),
+    access: async () => {},
+  }).buildBlastRadius(['register'], { changedPaths: ['svc/a.ts', 'svc/b.ts', 'svc/c.ts'] });
+
+  assert.deepEqual(queries, ['register', 'svc_a_register', 'svc_b_register', 'svc_c_register']);
+  assert.equal(metrics.symbols_resolved, 1);
+  assert.equal(metrics.affected_nonempty, 1);
+  assert.deepEqual(metrics.unresolved_symbols, []);
+  assert.deepEqual(metrics.affected_files, ['app/boot.ts', 'app/index.ts']);
+  assert.match(blocks[0], /`register` → 2 dependents/);
+});
+
+// Ревью #84: один id ответил «зависимых нет», другой не разрешился. «no_dependents» спрятал бы
+// неразрешённую копию омонима — символ остаётся symbol_unresolved с перечнем id.
+test('Graphify: омоним в PR — «зависимых нет» по одному id не прячет неразрешённый другой', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'svc_a_register', label: 'register()', source_file: 'svc/a.ts' },
+      { id: 'svc_b_register', label: 'register()', source_file: 'svc/b.ts' },
+    ],
+    links: [],
+  });
+  const replies = {
+    register: "Ambiguous: 'register' matches 2 nodes in different files.\n",
+    svc_a_register: 'No affected nodes found.\n',
+    svc_b_register: 'No unique node match for svc_b_register\n',
+  };
+  const { metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => ({ stdout: bin === 'gf' ? replies[args[1]] : 'abcdef12' }),
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '# Graph Report\n- Built from commit: `abcdef12`\n'),
+    access: async () => {},
+  }).buildBlastRadius(['register'], { changedPaths: ['svc/a.ts', 'svc/b.ts'] });
+
+  assert.equal(metrics.symbols_resolved, 0);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, 1);
+  assert.equal(metrics.skip_reasons.no_dependents, undefined);
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'register', kind: 'ambiguous', reply: 'no_unique_match', candidates: 2, in_pr: 2, retried_id: 'svc_a_register,svc_b_register' },
+  ]);
+});
+
+// PLAT-084: в PR правится Python-скрипт, которого в графе нет. Его `def merge` graphify
+// находит по имени в чужом файле (или говорит Ambiguous по подстроке): blast чужого узла
+// хуже пустого, а «не разрешён» прячет настоящую причину.
+test('Graphify: символ из файла PR вне графа — symbol_outside_graph, graphify не спрашиваем', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'tests_guard_merge', label: 'merge()', source_file: 'app/tests/guard.test.ts', community: 1 },
+      { id: 'svc_x_load', label: 'load()', source_file: 'svc/x.ts', community: 1 },
+    ],
+    links: [],
+  });
+  const files = {
+    'graph.json': graphJson,
+    'GRAPH_REPORT.md': '# Graph Report\n- Built from commit: `abcdef12`\n',
+    'ops/render.py': 'import re\n\ndef merge(fname, name):\n    pass\n',
+  };
+  const queries = [];
+  const { blocks, metrics } = await createGraphifyClient(cfg, {
+    execFileP: async (bin, args) => {
+      if (bin !== 'gf') return { stdout: 'abcdef12' };
+      queries.push(args[1]);
+      return { stdout: args[1] === 'merge' ? '- caller() [calls] app/tests/guard.test.ts:L5\n' : 'No affected nodes found.\n' };
+    },
+    readFile: async (path) => { if (path in files) return files[path]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    access: async () => {},
+  }).buildBlastRadius(['merge', 'reexported'], { changedPaths: ['ops/render.py', 'svc/x.ts', 'README.md'] });
+
+  assert.deepEqual(queries, ['reexported'], 'merge не спрашиваем; символ, не объявленный в файле вне графа, — как раньше');
+  assert.equal(blocks.length, 0, 'blast чужого merge() в отчёт не попадает');
+  assert.equal(metrics.symbols_resolved, 1);
+  assert.equal(metrics.skip_reasons.symbol_outside_graph, 1);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, undefined);
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'merge', kind: 'outside_graph', reply: null, candidates: 1, in_pr: 0, files: ['ops/render.py'] },
+  ]);
 });
 
 test('findNamespaceCalls: вызов через namespace-импорт и require, а не через чужой алиас (BLV-009)', () => {
@@ -817,7 +929,7 @@ test('readChangedFiles: добавленный файл не дублирует�
     const marker = skipped.get(tmp);
     assert.ok(marker, 'путь остаётся в карте контекста — модель должна знать, что файл виден');
     assert.doesNotMatch(marker, /export const a = 1;/, 'содержимое не дублирует дифф');
-    assert.match(marker, /новый файл/, 'вместо содержимого — указатель на дифф');
+    assert.match(marker, /new file/, 'вместо содержимого — указатель на дифф');
     assert.ok(marker.length < full.get(tmp).length, 'указатель дешевле полного текста');
   } finally {
     await rm(tmp, { force: true });
@@ -1476,6 +1588,44 @@ test('aggregateMetrics: sums llm_call token fields', () => {
   assert.equal(agg.llm.prompt_tokens, 300);
 });
 
+// AIR-006: без cached_tokens «кэш почти не работает» — гипотеза, а не измерение. Провайдер,
+// который поле не отдаёт, отмечается явно: иначе 0% hit не отличить от «нечего считать».
+test('usageEventFields: cached_tokens от провайдера или явная отметка provider_omits', () => {
+  assert.deepEqual(usageEventFields({ prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, cached_tokens: 64 }), {
+    prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, cached_tokens: 64,
+  });
+  assert.deepEqual(usageEventFields({ prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 }), {
+    prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, provider_omits: true,
+  });
+  assert.deepEqual(usageEventFields(null), {}, 'вызов без usage (сбой, DI-мок) — полей нет');
+  assert.deepEqual(usageEventFields({}), {}, 'usage без токенов — не «провайдер не отдаёт кэш»');
+});
+
+test('aggregateMetrics + formatMetricsReport: prompt cache hit % по callType', () => {
+  const agg = aggregateMetrics([
+    { type: 'llm_call', ok: true, callType: 'specialist', model: 'm1', prompt_tokens: 1000, cached_tokens: 600 },
+    { type: 'llm_call', ok: true, callType: 'specialist', model: 'm2', prompt_tokens: 1000, cached_tokens: 0 },
+    { type: 'llm_call', ok: true, callType: 'verifier', model: 'v', prompt_tokens: 500, provider_omits: true },
+    { type: 'llm_call', ok: true, callType: 'moa_aggregate', model: 'a', prompt_tokens: 800, cached_tokens: 200 },
+    { type: 'llm_call', ok: true, callType: 'moa_aggregate', model: 'a', prompt_tokens: 800, provider_omits: true },
+    { type: 'llm_call', ok: false, callType: 'specialist', model: 'm1' },
+  ]);
+  assert.deepEqual(agg.llm.cache, {
+    specialist: { reported: 2, omitted: 0, prompt_tokens: 2000, cached_tokens: 600 },
+    verifier: { reported: 0, omitted: 1, prompt_tokens: 0, cached_tokens: 0 },
+    moa_aggregate: { reported: 1, omitted: 1, prompt_tokens: 800, cached_tokens: 200 },
+  });
+  const report = formatMetricsReport(agg);
+  assert.ok(
+    report.includes('  Prompt cache (hit % prompt-токенов): specialist 30% (2 вызов(ов)), '
+      + 'verifier — (провайдер не отдаёт: 1), moa_aggregate 25% (1 вызов(ов); не отдаёт: 1)'),
+    report,
+  );
+  assert.ok(!formatMetricsReport(aggregateMetrics([
+    { type: 'llm_call', ok: true, callType: 'specialist', model: 'm1', duration_ms: 1 },
+  ])).includes('Prompt cache'), 'без usage — строки нет');
+});
+
 test('scoreGoldCase + aggregateBenchmark: title recall and wouldBlock', () => {
   const meta = { id: 'x', type: 'tp', expect: { wouldBlock: true, mustFindTitles: ['escape'], mustNotFindTitles: ['noise'] } };
   const good = scoreGoldCase(meta, { wouldBlock: true, findings: [{ title: 'Git escape bug' }] });
@@ -1575,7 +1725,7 @@ test('emitBlastRadiusFindings: cross-layer caller outside diff', () => {
   setProfile({
     layout: { layerDirs: ['apps', 'packages'] },
   });
-  const blocks = ['- `exportFn` → 2 зависимостей вне диффа: `api()` @ apps/web/api.ts:10 [calls][EXTRACTED], packages/core/x.ts:3 [calls]'];
+  const blocks = ['- `exportFn` → 2 dependents outside the diff: `api()` @ apps/web/api.ts:10 [calls][EXTRACTED], packages/core/x.ts:3 [calls]'];
   const findings = emitBlastRadiusFindings(blocks, ['packages/core/changed.ts'], { symbols: ['exportFn'] });
   assert.equal(findings.length, 1, findings);
   assert.equal(findings[0].file, 'apps/web/api.ts');
@@ -1612,8 +1762,8 @@ test('emitBlastRadiusFindings: путь с `_` из blast-блока совпа�
 test('emitBlastRadiusFindings: файл, зависящий от двух изменённых символов, — две находки (RFC 21)', () => {
   setProfile({ layout: { layerDirs: ['apps', 'packages'] } });
   const blocks = [
-    '- `queueAlerts` → 1 зависимостей вне диффа: `server.js` @ apps/web/server.js:10 [imports_from][EXTRACTED] cross-community',
-    '- `getToken` → 1 зависимостей вне диффа: `server.js` @ apps/web/server.js:10 [imports_from][EXTRACTED] cross-community',
+    '- `queueAlerts` → 1 dependents outside the diff: `server.js` @ apps/web/server.js:10 [imports_from][EXTRACTED] cross-community',
+    '- `getToken` → 1 dependents outside the diff: `server.js` @ apps/web/server.js:10 [imports_from][EXTRACTED] cross-community',
   ];
   const findings = emitBlastRadiusFindings(blocks, ['packages/core/telegram.js'], { symbols: ['queueAlerts', 'getToken'] });
   assert.deepEqual(findings.map((f) => f.blastSymbol).sort(), ['getToken', 'queueAlerts'],
@@ -1624,7 +1774,7 @@ test('emitBlastRadiusFindings: файл, зависящий от двух изм
 test('emitBlastRadiusFindings: DROP_AMBIGUOUS=0 оставляет AMBIGUOUS', () => {
   setProfile({ layout: { layerDirs: ['apps', 'packages'] } });
   const blocks = [
-    '- `exportFn` → 1 зависимостей вне диффа: `maybe()` @ apps/web/x.ts:1 [uses][AMBIGUOUS]',
+    '- `exportFn` → 1 dependents outside the diff: `maybe()` @ apps/web/x.ts:1 [uses][AMBIGUOUS]',
   ];
   const kept = emitBlastRadiusFindings(blocks, ['packages/core/a.ts'], {
     symbols: ['exportFn'], dropAmbiguous: false,
@@ -1651,7 +1801,7 @@ test('emitBlastRadiusFindings: Orakul appDir strips before layer compare', () =>
   });
   try {
     const blocks = [
-      '- `makeDataStore` → 2 зависимостей вне диффа: `render()` @ app/client/ui.ts:L42 [calls][EXTRACTED], app/server/other.ts:3 [calls]',
+      '- `makeDataStore` → 2 dependents outside the diff: `render()` @ app/client/ui.ts:L42 [calls][EXTRACTED], app/server/other.ts:3 [calls]',
     ];
     const findings = emitBlastRadiusFindings(blocks, ['app/server/store.ts'], { symbols: ['makeDataStore'] });
     assert.equal(findings.length, 1, findings);
@@ -1667,14 +1817,14 @@ test('emitBlastRadiusFindings: Orakul appDir strips before layer compare', () =>
 test('emitBlastRadiusFindings: cross-community без смены layerDirs', () => {
   setProfile({ layout: { layerDirs: ['app'] } });
   const blocks = [
-    '- `sharedFn` → 1 зависимостей вне диффа: `other()` @ app/other.ts:5 [calls][EXTRACTED] cross-community',
+    '- `sharedFn` → 1 dependents outside the diff: `other()` @ app/other.ts:5 [calls][EXTRACTED] cross-community',
   ];
   const findings = emitBlastRadiusFindings(blocks, ['app/changed.ts'], { symbols: ['sharedFn'] });
   assert.equal(findings.length, 1, findings);
   assert.equal(findings[0].file, 'app/other.ts');
   assert.equal(findings[0].blastCrossCommunity, true);
   assert.equal(findings[0].confidence, 0.9);
-  assert.ok(findings[0].body.includes('другой кластер графа зависимостей'));
+  assert.ok(findings[0].body.includes('different dependency-graph cluster'));
   assert.ok(!findings[0].body.includes('[EXTRACTED]'), 'метка ребра — словами, не тегом');
   resetProfile();
 });
@@ -1683,7 +1833,7 @@ test('emitBlastRadiusFindings: caller-узел с именем файла не �
   setProfile({ layout: { appDir: 'app/', layerDirs: ['server', 'shared', 'client'] } });
   try {
     const blocks = [
-      '- `canWriteType` → 2 зависимостей вне диффа: '
+      '- `canWriteType` → 2 dependents outside the diff: '
         + '`AccessPanel.tsx` @ app/client/src/AccessPanel.tsx:6 [imports_from][EXTRACTED], '
         + '`StockTab/index.tsx` @ app/client/src/tabs/StockTab/index.tsx:9 [calls][EXTRACTED]',
     ];
@@ -1693,8 +1843,8 @@ test('emitBlastRadiusFindings: caller-узел с именем файла не �
       assert.ok(f.title.includes('`canWriteType`'), f.title);
       assert.ok(!f.body.includes('.tsx'), `имя файла не повторяется в теле: ${f.body}`);
     }
-    assert.match(findings.find((f) => f.line === 6).body, /импортирует `canWriteType`,/);
-    assert.match(findings.find((f) => f.line === 9).body, /вызывает `canWriteType`,/);
+    assert.match(findings.find((f) => f.line === 6).body, /imports `canWriteType`,/);
+    assert.match(findings.find((f) => f.line === 9).body, /calls `canWriteType`,/);
   } finally {
     resetProfile();
   }
@@ -1743,7 +1893,7 @@ test('fp-patterns: softblast-typedef + graphify-path-norm speculation', async ()
 test('emitBlastRadiusFindings: AMBIGUOUS пропускается', () => {
   setProfile({ layout: { layerDirs: ['apps', 'packages'] } });
   const blocks = [
-    '- `exportFn` → 1 зависимостей вне диффа: `maybe()` @ apps/web/x.ts:1 [uses][AMBIGUOUS]',
+    '- `exportFn` → 1 dependents outside the diff: `maybe()` @ apps/web/x.ts:1 [uses][AMBIGUOUS]',
   ];
   const findings = emitBlastRadiusFindings(blocks, ['packages/core/a.ts'], { symbols: ['exportFn'] });
   assert.equal(findings.length, 0, findings);
@@ -1885,7 +2035,7 @@ test('loadReviewConfig: envFlag unifies boolean off (false/no) for default-on fl
 
 test('emitBlastRadiusFindings: sort by confidence then cap; symbol after preamble', () => {
   setProfile({ layout: { layerDirs: ['apps', 'packages'] } });
-  const preamble = 'Note:\n\n- `exportFn` → 3 зависимостей вне диффа: '
+  const preamble = 'Note:\n\n- `exportFn` → 3 dependents outside the diff: '
     + '`low()` @ apps/web/a.ts:1 [calls][INFERRED], '
     + '`hi()` @ apps/web/b.ts:2 [calls][EXTRACTED], '
     + '`mid()` @ apps/web/c.ts:3 [calls]';
@@ -2059,7 +2209,7 @@ test('windowFileEntry: пересекающиеся окна сливаются,
 });
 
 test('windowFileEntry: маркер добавленного файла и файл целиком в окне проходят без изменений', () => {
-  const marker = '### new.ts\n(новый файл — его полное содержимое целиком приведено в диффе ниже)';
+  const marker = '### new.ts\n(new file — its full content is in the diff below)';
   assert.equal(windowFileEntry(marker, [3], { margin: 80 }), marker, 'тела нет — резать нечего');
   const small = mkEntry('a.ts', 20);
   assert.equal(windowFileEntry(small, [10], { margin: 80 }), small, 'окно покрывает файл целиком');
@@ -2108,7 +2258,7 @@ test('windowChunkFileContents: margin=0 — окна выключены, кар�
 });
 
 test('windowChunkFileContents: маркер добавленного файла и файл без изменённых строк не режутся', () => {
-  const marker = '### new.ts\n(новый файл — его полное содержимое целиком приведено в диффе ниже)';
+  const marker = '### new.ts\n(new file — its full content is in the diff below)';
   const untouched = mkEntry('u.ts', 300);
   const r = windowChunkFileContents(new Map([['new.ts', marker], ['u.ts', untouched]]),
     mkFiles({ 'new.ts': [1, 2, 3] }), { margin: 10, minChars: 0 });
@@ -2185,6 +2335,27 @@ test('findCallLines: строки вызова символа, а не импо�
   assert.deepEqual(findCallLines('### a.js\n```\n<div/>\n```', 'div'), [], 'строчное имя — не компонент');
 });
 
+test('findCallLines: аннотация типа — использование, строка импорта — нет (BLV-011)', () => {
+  // Orakul PR #660: тип пропа, а не вызов — раньше «использования нет» и verifier не видел находку
+  const entry = '### D.tsx\n```\nimport type { OnUpdate, ShowToast } from "@/types.ts";\n'
+    + 'interface P {\n  onUpdate: OnUpdate;\n  showToast?: ShowToast;\n}\n'
+    + 'const x = y as OnUpdate;\nexport type { OnUpdate } from "./t";\nconst z: OnUpdateX = 1;\n```';
+  assert.deepEqual(findCallLines(entry, 'OnUpdate'), [3, 6], 'аннотация и as; импорт, ре-экспорт и OnUpdateX — нет');
+  assert.deepEqual(findCallLines(entry, 'ShowToast'), [4], 'необязательный проп `?:`');
+  assert.deepEqual(findCallLines('### a.ts\n```\nconst a = { k: onUpdate };\n```', 'onUpdate'), [], 'строчное имя — не тип');
+});
+
+test('collectBlastSymbols: с диффом — только экспорт, охватывающий правку (BLV-011)', { skip: !existsSync(defaultRustBin('diff')) || process.env.AI_REVIEWER_DIFF_FORCE_JS === '1' }, () => {
+  const body = 'export type ShowToast = (m: string) => void;\nexport interface OnCreate {\n  (d: unknown): void;\n}\n'
+    + 'export type OnUpdate = (\n  id: string,\n  base?: object,\n) => Promise<any>;\n';
+  const contentMap = new Map([['src/types.ts', `### src/types.ts\n\`\`\`\n${body}\n\`\`\``]]);
+  const diff = 'diff --git a/src/types.ts b/src/types.ts\n--- a/src/types.ts\n+++ b/src/types.ts\n'
+    + '@@ -5,3 +5,4 @@\n export type OnUpdate = (\n   id: string,\n+  base?: object,\n ) => Promise<any>;';
+  const changed = '  base?: object,';
+  assert.deepEqual(collectBlastSymbols(changed, contentMap, 25, { diff }), ['OnUpdate']);
+  assert.deepEqual(collectBlastSymbols(changed, contentMap, 25), ['ShowToast', 'OnCreate', 'OnUpdate'], 'без диффа — прежний добор');
+});
+
 test('buildVerifierFileContents: файл вызывающего кода вне PR — только окно у blast-кандидата (RFC 21)', () => {
   const contentMap = new Map([['a.ts', mkEntry('a.ts', 50)]]);
   const outside = new Map([
@@ -2202,4 +2373,125 @@ test('buildVerifierFileContents: файл вызывающего кода вне
   assert.ok(r.text.includes('… (lines 181–300 not shown)'), 'два кандидата одного файла — одно окно');
   const none = buildVerifierFileContents(contentMap, [{ file: 'caller.ts', line: 150 }], { margin: 80 });
   assert.ok(!none.text.includes('caller.ts'), 'без outside файл вне PR в контекст не попадает');
+});
+
+test('Graphify: unresolved_symbols различает омоним вне PR и отсутствующий в графе символ (PLAT-084)', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'a_round2', label: 'round2()', source_file: 'app/a.ts' },
+      { id: 'b_round2', label: 'round2()', source_file: 'app/b.ts' },
+      { id: 'c_round2', label: 'round2()', source_file: 'app/c.ts' },
+      { id: 'lone', label: 'loneSym()', source_file: 'app/z.ts' },
+    ],
+    links: [],
+  });
+  const execFileP = async (bin, args) => {
+    if (bin === 'git') return { stdout: '12345678\n' };
+    if (args[1] === 'round2' || args[1] === 'a_round2') return { stdout: 'No unique node match for round2\n' };
+    return { stdout: 'No node matching ghostField\n' };
+  };
+  const client = createGraphifyClient(cfg, {
+    execFileP,
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '- Built from commit: `12345678`\n'),
+    access: async () => {},
+  });
+  // два омонима в файлах PR — спрашиваем по id обоих; graphify отверг оба — символ не разрешён,
+  // в записи — оба id и ответ на последний
+  const { metrics } = await client.buildBlastRadius(['round2', 'ghostField', 'loneSym'], { changedPaths: ['app/a.ts', 'app/b.ts'] });
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'round2', kind: 'ambiguous', reply: 'no_node', candidates: 3, in_pr: 2, retried_id: 'a_round2,b_round2' },
+    { symbol: 'ghostField', kind: 'not_found', reply: 'no_node', candidates: 0, in_pr: 0 },
+    // узел в индексе один, а graphify ответил «нет узла» — kind по индексу, reply по CLI
+    { symbol: 'loneSym', kind: 'unique_in_index', reply: 'no_node', candidates: 1, in_pr: 0 },
+  ]);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, 3);
+});
+
+test('Graphify ≥ 0.9.111: «Ambiguous:» и «No unique node match» с ненулевым exit — не сбой, омоним разрешается по id', async () => {
+  // graphify 0.9.111 пишет ответ в stderr и выходит с кодом: омоним — 3, нет узла — 4.
+  // execFile при ненулевом коде бросает; ответ лежит в error.stderr.
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'a_audit', label: 'auditAndPublish()', source_file: 'app/a.ts' },
+      { id: 'b_audit', label: 'auditAndPublish()', source_file: 'app/b.ts' },
+      { id: 'a_round2', label: 'round2()', source_file: 'app/a.ts' },
+      { id: 'b_round2', label: 'round2()', source_file: 'app/b.ts' },
+    ],
+    links: [],
+  });
+  const fail = (code, stderr) => Object.assign(new Error(`Command failed: gf\n${stderr}`), { code, stdout: '', stderr });
+  const ambiguous = (name) => fail(3, `Ambiguous: '${name}' matches 2 nodes in different files.\n  app/a.ts\n    id: a_x\n`);
+  const execFileP = async (bin, args) => {
+    if (bin === 'git') return { stdout: '12345678\n' };
+    if (args[1] === 'auditAndPublish' || args[1] === 'round2') throw ambiguous(args[1]);
+    if (args[1] === 'a_audit') return { stdout: 'Affected nodes for auditAndPublish()\n- caller [calls] app/c.ts:L7\n' };
+    // второй омоним в PR падает — ответ по первому не теряется
+    if (args[1] === 'b_audit') throw fail(1, 'Traceback (most recent call last):\n  boom\n');
+    if (args[1] === 'a_round2' || args[1] === 'b_round2') throw fail(4, `No unique node match for ${args[1]}\n`);
+    if (args[1] === 'ghostField') throw fail(4, 'No unique node match for ghostField\n');
+    if (args[1] === 'slowSym') {
+      throw Object.assign(fail(143, 'No unique node match for slowSym\n'), { killed: true, signal: 'SIGTERM' });
+    }
+    throw fail(1, 'Traceback (most recent call last):\n  boom\n');
+  };
+  const client = createGraphifyClient(cfg, {
+    execFileP,
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '- Built from commit: `12345678`\n'),
+    access: async () => {},
+  });
+  const { blocks, metrics } = await client.buildBlastRadius(
+    ['auditAndPublish', 'round2', 'ghostField', 'crashSym', 'slowSym'], { changedPaths: ['app/a.ts', 'app/b.ts', 'app/z.ts'] },
+  );
+  const byPr = await client.buildBlastRadius(['auditAndPublish'], { changedPaths: ['app/a.ts'] });
+  assert.equal(byPr.blocks.length, 1, 'омоним с одним узлом в PR — повтор по id');
+  assert.ok(byPr.blocks[0].includes('@ app/c.ts:7'), byPr.blocks[0]);
+  assert.equal(blocks.length, 1, 'оба омонима в PR — повтор по id каждого');
+  assert.ok(blocks[0].includes('@ app/c.ts:7'), blocks[0]);
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'round2', kind: 'ambiguous', reply: 'no_unique_match', candidates: 2, in_pr: 2, retried_id: 'a_round2,b_round2' },
+    { symbol: 'ghostField', kind: 'not_found', reply: 'no_unique_match', candidates: 0, in_pr: 0 },
+  ]);
+  assert.equal(metrics.skip_reasons.symbol_unresolved, 2);
+  assert.equal(metrics.skip_reasons.graphify_error, 1, 'неизвестный ненулевой выход — по-прежнему сбой');
+  assert.equal(metrics.skip_reasons.graphify_timeout, 1, 'убитый по таймауту — сбой, а не ответ');
+  const report = JSON.stringify({ blocks, metrics });
+  assert.ok(!report.includes('Traceback') && !report.includes('matches 2 nodes'), 'stderr graphify не попадает в отчёт');
+});
+
+test('Graphify: unresolved_symbols — повтор по id омонима и длинное имя (PLAT-084, ревью #75)', async () => {
+  const cfg = {
+    graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },
+    limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+  };
+  const long = 'x'.repeat(130);
+  const graphJson = JSON.stringify({
+    nodes: [
+      { id: 'a_fmt', label: 'fmt()', source_file: 'app/a.ts' },
+      { id: 'b_fmt', label: 'fmt()', source_file: 'app/b.ts' },
+    ],
+    links: [],
+  });
+  const execFileP = async (bin, args) => {
+    if (bin === 'git') return { stdout: '12345678\n' };
+    if (args[1] === 'fmt') return { stdout: 'No unique node match for fmt\n' };
+    return { stdout: `No node matching ${args[1]}\n` };   // и повтор по id 'a_fmt', и длинное имя
+  };
+  const client = createGraphifyClient(cfg, {
+    execFileP,
+    readFile: async (path) => (String(path).endsWith('graph.json') ? graphJson : '- Built from commit: `12345678`\n'),
+    access: async () => {},
+  });
+  const { metrics } = await client.buildBlastRadius(['fmt', long], { changedPaths: ['app/a.ts'] });
+  assert.deepEqual(metrics.unresolved_symbols, [
+    { symbol: 'fmt', kind: 'ambiguous', reply: 'no_node', candidates: 2, in_pr: 1, retried_id: 'a_fmt' },
+    { symbol: 'x'.repeat(120), truncated: true, length: 130, kind: 'not_found', reply: 'no_node', candidates: 0, in_pr: 0 },
+  ]);
 });

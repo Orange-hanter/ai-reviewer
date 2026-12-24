@@ -32,7 +32,7 @@ change с caller вне диффа гейт увидеть не мог, а сн�
 1. `REVIEW_BLAST_REQUIRED` → `cfg.gate.blastRequired` (JS и Rust-конфиг, parity), дефолт `0`.
 2. `blastUnavailableReason(metrics) → string|null` в `lib/graphify.mjs`. Сбой:
    `graph_missing`, `graph_unreadable`, либо все запросы `affected` упали с инфра-ошибкой.
-   **Не сбой:** `graph_stale`, `symbol_unresolved`, `no_dependents`, `no_symbols_in_diff`,
+   **Не сбой:** `graph_stale`, `symbol_unresolved`, `symbol_outside_graph`, `no_dependents`, `no_symbols_in_diff`,
    клиент старого API (`client_did_not_report`) — blast посчитан или судить не о чем.
 3. Пайплайн проверяет сразу после blast-стадии, **до LLM**: exit `1`, артефакт с
    `wouldBlock: true`, sticky с причиной, событие `blast_failed`. Токены на ревью, которое

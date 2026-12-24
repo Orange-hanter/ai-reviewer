@@ -11,7 +11,7 @@ last_updated: 2026-09-29
 <img src=".github/hero.png" alt="ai-reviewer — code review that has to prove itself: prescan, jury, verifier, merge gate, MCP" width="100%">
 
 [![CI](https://github.com/Orange-hanter/ai-reviewer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Orange-hanter/ai-reviewer/actions/workflows/ci.yml)
-[![version](https://img.shields.io/badge/version-0.7.0-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.8.4-blue)](CHANGELOG.md)
 [![node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen)](package.json)
 [![deps](https://img.shields.io/badge/dependencies-0-success)](package.json)
 [![license](https://img.shields.io/badge/license-UNLICENSED-lightgrey)](#лицензия)
@@ -72,7 +72,7 @@ verifier → inline-замечания и один живой sticky-отчёт 
 > <img src=".github/icons/delta.svg" alt="🔄" height="16"> **С прошлого прогона (`4b1e07c`):** +1 новых, −1 закрыто, 1 без изменений.
 > Раскрывается в «что изменилось» и таблицу истории прогонов.
 >
-> <img src=".github/icons/verifier.svg" alt="🔎" height="16"> Verifier (Pass B, deepseek-v4-pro): подтверждено 2, отклонено FP 1, понижено 1.
+> <img src=".github/icons/verifier.svg" alt="🔎" height="16"> Verifier (Pass B, mimo-v2.6-pro): подтверждено 2, отклонено FP 1, понижено 1.
 >
 > <img src=".github/icons/jury.svg" alt="⚖️" height="16"> Refutation (жюри): dropped 2, downgraded 1, kept 3.
 >
@@ -258,7 +258,7 @@ npx pr-review-structure \
 бы секреты прогона:
 
 ```
-ops/ai-reviewer-ref          # v0.7.0 (тег: по нему же качаются Rust-бинари) — пин читается из базовой ветки
+ops/ai-reviewer-ref          # v0.8.4 (тег: по нему же качаются Rust-бинари) — пин читается из базовой ветки
 ops/ai-review/profile.json   # профиль проекта
 ```
 

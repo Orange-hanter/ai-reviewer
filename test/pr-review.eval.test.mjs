@@ -108,12 +108,12 @@ test('applyVerifierVerdicts: downgrade critical → minor, не блок', () =>
 
 test('eval harness: все fixtures green', async () => {
   const { ok, metrics, results } = await runEvalHarness();
-  assert.equal(metrics.total, 21, 'ожидаем 21 seed fixtures');
+  assert.equal(metrics.total, 24, 'ожидаем 24 seed fixtures');
   if (!ok) {
     const failed = results.filter((r) => !r.pass).map((r) => `${r.id}: ${r.errors.join('; ')}`);
     assert.fail(`eval fixtures failed:\n${failed.join('\n')}`);
   }
-  assert.equal(metrics.passed, 21);
+  assert.equal(metrics.passed, 24);
 });
 
 test('loadReviewConfig: REVIEW_VERIFIER off', () => {
@@ -260,7 +260,7 @@ test('loadReviewConfig: MoA defaults', () => {
   assert.equal(cfg.reviewMode, 'moa');
   assert.deepEqual([...cfg.moa.references], ['kimi-k2.7-code', 'glm-5.3', 'glm-5.3-flash']);
   assert.equal(cfg.moa.aggregator, 'minimax-m3');
-  assert.equal(cfg.verifier.model, 'deepseek-v4-pro');
+  assert.equal(cfg.verifier.model, 'mimo-v2.6-pro');
   assert.equal(cfg.gate.consensusMin, 1);
   assert.equal(cfg.triage.enabled, true);
   assert.deepEqual([...cfg.inlineOn], ['critical', 'major']);
@@ -782,7 +782,7 @@ test('loadReviewConfig: specialist model mapping + independent aggregator/verifi
     architecture: 'glm-5.3',
   });
   assert.equal(cfg.moa.aggregator, 'minimax-m3');
-  assert.equal(cfg.verifier.model, 'deepseek-v4-pro');
+  assert.equal(cfg.verifier.model, 'mimo-v2.6-pro');
   const advisorModels = new Set(cfg.specialists.assignments.map((x) => x.model));
   assert.equal(advisorModels.has(cfg.moa.aggregator), false);
   assert.equal(advisorModels.has(cfg.verifier.model), false);

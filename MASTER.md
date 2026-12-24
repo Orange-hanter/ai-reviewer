@@ -4,19 +4,19 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-10-22
+last_updated: 2026-12-11
 ---
 
 # 🧭 Project Navigator: ai-reviewer
 
-> 📊 Meta: `{"version": "0.7.0", "last_updated": "2026-10-22", "context_depth": "L0", "repo": "/Users/dakh/Git/_my/ai-reviewer"}`
+> 📊 Meta: `{"version": "0.8.4", "last_updated": "2026-12-11", "context_depth": "L0", "repo": "/Users/dakh/Git/_my/ai-reviewer"}`
 
 > L0 для агента. Истина по гейту — architecture. Журнал разработки — `docs/dev/journal.md`. RFC — `proposals/`.
 
 ## 1. 🎯 Executive Summary
 
-- **Проект:** `ai-reviewer` — движок AI код-ревью для PR с правом блокировать merge. Чистый ESM, Node ≥ 22, ноль runtime-зависимостей. LLM по умолчанию — Ollama Cloud.
-- **Текущий статус:** `🟢 ACTIVE` — merge-гейт живой; агентный контур RFC 08/09/10/12 в пакете (Unreleased); ядро частично портировано на Rust с откатом на JS.
+- **Проект:** `ai-reviewer` — движок AI код-ревью для PR с правом блокировать merge. Чистый ESM, Node ≥ 22, ноль runtime-зависимостей. LLM по умолчанию — Ollama Cloud; любой OpenAI-совместимый через `LLM_BASE_URL` (Orakul — OpenRouter).
+- **Текущий статус:** `🟢 ACTIVE` — merge-гейт живой; агентный контур RFC 08–12 вышел в 0.4.0; с 0.6 Rust — основная реализация, JS-копии deprecated ([RFC 20](proposals/20-rust-primary.md)); готовые бинари приезжают потребителю из релиза.
 - **Ключевые ограничения:**
   - Гейт **не знает** structure.
   - MCP-превью **не гейт**: `previewWouldBlock` ≠ `exit 1`.
@@ -52,7 +52,7 @@ graph TD
 
 ### Журнал разработки
 - **Описание:** живой лог решений и прогонов; сессионные execution-log рядом.
-- **Ссылка:** `📁 docs/dev/journal.md | 🗃️ doc:docs_dev_journal_md | 🔑 sha:faf2ecc5c10b`
+- **Ссылка:** `📁 docs/dev/journal.md | 🗃️ doc:docs_dev_journal_md | 🔑 sha:7e49079c6450`
 - **Статус:** `🟢 VERIFIED`
 
 ### Сессия 2026-09-10 (RFC 08/09)
@@ -62,12 +62,12 @@ graph TD
 
 ### Архитектура гейта
 - **Описание:** поток router → prescan → MoA → verifier → FP → гейт.
-- **Ссылка:** `📁 docs/architecture.md | 🗃️ doc:docs_architecture_md | 🔑 sha:04237a60479b`
+- **Ссылка:** `📁 docs/architecture.md | 🗃️ doc:docs_architecture_md | 🔑 sha:922de54cd356`
 - **Статус:** `🟢 VERIFIED`
 
 ### Конфигурация
 - **Описание:** env, CLI, sidecar MCP, `REVIEW_MCP_EXTRA`, `uncommitted`.
-- **Ссылка:** `📁 docs/configuration.md | 🗃️ doc:docs_configuration_md | 🔑 sha:6de2f0856d23`
+- **Ссылка:** `📁 docs/configuration.md | 🗃️ doc:docs_configuration_md | 🔑 sha:903e0f099213`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 08 — MCP полного прогона
@@ -110,6 +110,16 @@ graph TD
 - **Ссылка:** `📁 proposals/15-cue-driven-briefs.md | 🗃️ doc:proposals_15-cue-driven-briefs_md | 🔑 sha:b29bd1675fe7`
 - **Статус:** `🟢 VERIFIED`
 
+### RFC 20 — Rust — основная реализация
+- **Описание:** новые правки только в Rust, JS-копии deprecated до аудита; каскад ретраев и английские промпты в Rust, готовые бинари в релизе с проверкой provenance, `LLM_MODEL_SETTINGS`, запасной verifier, замеры моделей OpenRouter (§ 4–7).
+- **Ссылка:** `📁 proposals/20-rust-primary.md | 🗃️ doc:proposals_20-rust-primary_md | 🔑 sha:d6cb0e22c632`
+- **Статус:** `🟢 VERIFIED`
+
+### Замер моделей OpenRouter
+- **Описание:** первичный пробник кандидатов при переходе с Ollama Cloud; выводы уточнены в RFC 20 § 4–7.
+- **Ссылка:** `📁 docs/probe-openrouter-2026-10-14.md | 🗃️ doc:docs_probe-openrouter-2026-10-14_md | 🔑 sha:0842484d1a34`
+- **Статус:** `🟢 VERIFIED`
+
 ### Аудит RFC 14
 - **Описание:** независимый разбор карточек символов после включения по умолчанию: находки со статусами, методология решений, вектор развития.
 - **Ссылка:** `📁 docs/dev/audit/2026-10-09-rfc-14-symbol-cards.md | 🗃️ doc:docs_dev_audit_2026-10-09-rfc-14-symbol-cards_md | 🔑 sha:e10049bd72ee`
@@ -132,32 +142,32 @@ graph TD
 
 ### Индекс RFC
 - **Описание:** таблица решений 01–13.
-- **Ссылка:** `📁 proposals/README.md | 🗃️ doc:proposals_README_md | 🔑 sha:c4b8f7ab543e`
+- **Ссылка:** `📁 proposals/README.md | 🗃️ doc:proposals_README_md | 🔑 sha:5dd8c6437898`
 - **Статус:** `🟢 VERIFIED`
 
 ### Changelog
 - **Описание:** SemVer-релизы и Unreleased.
-- **Ссылка:** `📁 CHANGELOG.md | 🗃️ doc:CHANGELOG_md | 🔑 sha:d6a25a2e87c8`
+- **Ссылка:** `📁 CHANGELOG.md | 🗃️ doc:CHANGELOG_md | 🔑 sha:4d870012890b`
 - **Статус:** `🟢 VERIFIED`
 
 ### README
 - **Описание:** точка входа потребителя: установка, CLI, подключение к CI.
-- **Ссылка:** `📁 README.md | 🗃️ doc:README_md | 🔑 sha:fcf8e487e567`
+- **Ссылка:** `📁 README.md | 🗃️ doc:README_md | 🔑 sha:5f3ab09da028`
 - **Статус:** `🟢 VERIFIED`
 
 ### Индекс документации
 - **Описание:** все документы `docs/` и соседние README; сюда — всё, чего нет в этом реестре.
-- **Ссылка:** `📁 docs/README.md | 🗃️ doc:docs_README_md | 🔑 sha:cbf05b5c312c`
+- **Ссылка:** `📁 docs/README.md | 🗃️ doc:docs_README_md | 🔑 sha:d092a31cf63c`
 - **Статус:** `🟢 VERIFIED`
 
 ### Бэклог
 - **Описание:** открытые направления и долг слияний вне планов cod-doc.
-- **Ссылка:** `📁 docs/backlog.md | 🗃️ doc:docs_backlog_md | 🔑 sha:cd61791fe667`
+- **Ссылка:** `📁 docs/backlog.md | 🗃️ doc:docs_backlog_md | 🔑 sha:de2540054c46`
 - **Статус:** `🟢 VERIFIED`
 
 ### Стандарт агента
 - **Описание:** границы модулей, DI, fail-open, процесс RFC и релиза.
-- **Ссылка:** `📁 CLAUDE.md | 🗃️ doc:CLAUDE_md | 🔑 sha:f6c410eaae6c`
+- **Ссылка:** `📁 CLAUDE.md | 🗃️ doc:CLAUDE_md | 🔑 sha:e50a8af0c0a6`
 - **Статус:** `🟢 VERIFIED`
 
 ## 4. ⚡ Quick Actions & Handoffs

@@ -258,7 +258,7 @@ const THREADS_PAGE = {
           nodes: [
             {
               id: 'T1', isResolved: false, path: 'a.ts', line: 3,
-              comments: { nodes: [{ body: 'починь', author: { login: 'bob' } }] },
+              comments: { nodes: [{ body: 'починь', author: { __typename: 'User', login: 'bob' } }, { body: 'бот', author: { __typename: 'Bot', login: 'github-actions' } }] },
             },
             {
               id: 'T2', isResolved: true, path: 'b.ts', line: 1,

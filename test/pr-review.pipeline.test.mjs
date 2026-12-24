@@ -7,6 +7,7 @@ import { writeFile, readFile, rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { defaultRustBin } from '../lib/rust-bin.mjs';
 
@@ -767,7 +768,7 @@ const advisoryMinorReview = () => ({
 
 /** Прогон с перехватом того, что реально ушло в engine.verifyFindings. */
 // RFC 21: blast-находка о caller'е вне PR. foo.ts меняется в CODE_DIFF, lib/caller.ts — нет.
-const BLAST_BLOCK = '- `foo` → 1 зависимостей вне диффа: `useFoo()` @ lib/caller.ts:5 [calls][EXTRACTED] cross-community';
+const BLAST_BLOCK = '- `foo` → 1 dependents outside the diff: `useFoo()` @ lib/caller.ts:5 [calls][EXTRACTED] cross-community';
 const blastGraphify = { buildBlastRadius: async () => [BLAST_BLOCK] };
 const CALLER_ENTRY = `### lib/caller.ts\n\`\`\`\n${Array.from({ length: 60 }, (_, i) => (i === 4 ? 'const r = foo(1, 2);' : `// ${i + 1}`)).join('\n')}\n\`\`\``;
 const emptyReview = () => ({ model: 'm1', summary: '', verdict: 'comment', findings: [] });
@@ -896,7 +897,7 @@ test('blast-verify moa: REVIEW_BLAST_VERIFY=1 + rejected → находка сн
     env: { ...MOA, REVIEW_BLAST_VERIFY: '1' }, readOutsideFile: withCaller, verdict: 'rejected',
   });
   assert.equal(code, 0);
-  assert.ok(!calls.upsertSticky[0].includes('Код вне PR зависит от'), 'отклонённая находка не в отчёте');
+  assert.ok(!calls.upsertSticky[0].includes('Code outside the PR depends on'), 'отклонённая находка не в отчёте');
 });
 
 test('blast-verify moa: REVIEW_BLAST_VERIFY=1 + downgrade → minor, exit 0', { skip: skipNoRust }, async () => {
@@ -1427,4 +1428,122 @@ test('engine: индексы чанков, упавших у модели, до�
   assert.ok(!results[0].error, 'частичный сбой — не ошибка модели целиком');
   assert.deepEqual(results[0].failedChunks, [1]);
   assert.deepEqual(results[0].skippedChunkIndexes, []);
+});
+
+// Порог и уровни блока в промпте берутся из того же cfg.gate, что и гейт: иначе рубрика
+// confidence жюри противоречит порогу, по которому её находки блокируют. Текст промптов —
+// rust-owned (RFC 20): без бинаря deprecated JS-копия называет дефолты, проверять нечего.
+const skipNoPromptBin = existsSync(defaultRustBin('prompt'))
+  ? false : 'нет Rust-бинаря prompt (cargo build) — тексты промптов rust-owned';
+
+async function juryPromptFor(env) {
+  const seen = [];
+  await runPipeline({
+    diff: CODE_DIFF,
+    reviews: [],
+    env,
+    mutateDeps: (deps) => {
+      delete deps.engine;
+      deps.ollama = {
+        chatJson: async (messages) => { seen.push(messages); return { summary: 'ок', findings: [] }; },
+        chatText: async () => '',
+      };
+    },
+  });
+  assert.ok(seen.length > 0, 'движок дошёл до вызова модели');
+  return seen[0].find((m) => m.role === 'system').content;
+}
+
+test('промпт жюри: REVIEW_CONFIDENCE_MIN/REVIEW_BLOCK_ON доходят до текста', { skip: skipNoPromptBin }, async () => {
+  const system = await juryPromptFor({ REVIEW_CONFIDENCE_MIN: '0.7', REVIEW_BLOCK_ON: 'critical' });
+  assert.ok(system.includes('Only critical findings at 0.7 or above block the merge'), 'правило блока — из cfg.gate');
+  assert.ok(system.includes('- 0.7–0.85: a well-known defect pattern'), 'шкала перестроена на порог');
+  assert.ok(system.includes('keep confidence below 0.7.'), 'потолок синтаксических претензий — тот же порог');
+  assert.ok(!system.includes('critical/major'), 'major не блокирует — промпт этого не утверждает');
+});
+
+test('промпт жюри: дефолтный гейт — прежний текст', { skip: skipNoPromptBin }, async () => {
+  const system = await juryPromptFor({});
+  assert.ok(system.includes('Only critical/major findings at 0.8 or above block the merge'));
+  assert.ok(system.includes('- 0.8–0.9: a well-known defect pattern'));
+});
+
+test('createPromptBuilder(cfg): gate доходит до verifier\'а и схемы refutation', { skip: skipNoPromptBin }, async () => {
+  const { createPromptBuilder } = await import('../index.mjs');
+  const prompt = createPromptBuilder({ gate: { blockOn: ['critical', 'minor'], confidenceMin: 0.7 } });
+  const verifier = prompt.buildVerifierMessages({
+    candidates: [{ severity: 'critical', file: 'a.ts', line: 1, title: 't', body: '' }],
+    annotated: '', fileContents: '', blastBlocks: [], pr: { number: 1, title: 't' },
+  })[0].content;
+  assert.ok(verifier.includes('whether a critical or minor finding blocks the merge'));
+  assert.ok(verifier.includes('downgrade — real, but not merge-blocking'), 'понижение снимает блок при любом blockOn (RFC 23)');
+  const base = [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }];
+  const refs = [{ role: 'security', model: 'm', text: 'IDOR' }];
+  const user = prompt.buildSpecialistAggregatorMessages(base, refs)[1].content;
+  assert.ok(user.includes(' A critical or minor finding without advisorClaims is downgraded'));
+  assert.ok(user.includes('**downgraded** — real but not merge-blocking'));
+  const jury = prompt.buildMessages({ annotated: 'd', pr: { number: 1, title: 't' } })[0].content;
+  assert.ok(jury.includes('Only critical/minor findings at 0.7 or above'));
+
+  const plain = createPromptBuilder().buildMessages({ annotated: 'd', pr: { number: 1, title: 't' } })[0].content;
+  assert.ok(plain.includes('Only critical/major findings at 0.8 or above'), 'без cfg — дефолт конфига');
+});
+
+/** Зависший бинарь (REL-001): настоящая заглушка на месте бинаря модуля. */
+async function withHungBin(mod, fn, body = 'exec sleep 60') {
+  const dir = await mkdtemp(join(tmpdir(), 'hung-bin-'));
+  const bin = join(dir, 'hung');
+  await writeFile(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const vars = { [`AI_REVIEWER_${mod}_BIN`]: bin, [`AI_REVIEWER_${mod}_FORCE_JS`]: undefined, AI_REVIEWER_RUST_TIMEOUT_MS: '1500' };
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const put = (o) => { for (const [k, v] of Object.entries(o)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+  put(vars);
+  try { return await fn(); } finally { put(saved); await rm(dir, { recursive: true, force: true }); }
+}
+
+test('pipeline: бинарь завис до ревью → fail-closed по REVIEW_LLM_REQUIRED, заметка в sticky', async () => {
+  const { code, calls } = await withHungBin('ROUTER', () => runPipeline({ diff: CODE_DIFF, reviews: [criticalReview] }));
+  assert.equal(code, 1);
+  assert.match(calls.upsertSticky.at(-1), /Ревью не завершено: rust-бинарь hung не ответил/);
+});
+
+test('pipeline: бинарь завис, REVIEW_LLM_REQUIRED=0 → обычный сбой движка (exit 0 в CLI)', async () => {
+  await assert.rejects(
+    withHungBin('ROUTER', () => runPipeline({ diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' } })),
+    (e) => e.rustTimeout === true,
+  );
+});
+
+test('pipeline: бинарь отчёта завис после найденного блокера → блок и при REVIEW_LLM_REQUIRED=0', async () => {
+  const { code } = await withHungBin('REPORT', () => runPipeline({
+    diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' },
+  }));
+  assert.equal(code, 1);
+});
+
+test('CLI: бинарь конфига завис → код выхода по REVIEW_LLM_REQUIRED', async (t) => {
+  const real = defaultRustBin('config');
+  if (!existsSync(real)) { t.skip('нет собранного бинаря config'); return; }
+  // Профиль и маркеры бинарь считает ещё при импорте модуля — виснет только загрузка конфига.
+  const body = `in=$(cat)\ncase "$in" in '{"op":"loadReviewConfig"'*) exec sleep 60;; *) printf '%s' "$in" | '${real}';; esac`;
+  await withHungBin('CONFIG', async () => {
+    const cli = fileURLToPath(new URL('../bin/pr-review.mjs', import.meta.url));
+    const run = (required) => spawnSync(process.execPath, [cli, '--dry-run'], {
+      encoding: 'utf8', timeout: 60_000, env: { ...process.env, REVIEW_LLM_REQUIRED: required },
+    });
+    const closed = run('1');
+    assert.equal(closed.status, 1);
+    assert.match(closed.stderr, /fail-closed \(REVIEW_LLM_REQUIRED\)/);
+    assert.equal(run('0').status, 0);
+  }, body);
+});
+
+test('pipeline: бинарь завис на отпечатках сразу после гейта → найденный блокер остаётся блоком', async (t) => {
+  const real = defaultRustBin('findings');
+  if (!existsSync(real)) { t.skip('нет собранного бинаря findings'); return; }
+  const body = `in=$(cat)\ncase "$in" in '{"op":"attachFingerprints"'*) exec sleep 60;; *) printf '%s' "$in" | '${real}';; esac`;
+  const { code } = await withHungBin('FINDINGS', () => runPipeline({
+    diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' },
+  }), body);
+  assert.equal(code, 1);
 });

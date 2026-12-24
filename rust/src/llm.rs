@@ -66,7 +66,7 @@ pub struct ChatRequest {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ChatOutcome {
     pub content: String,
-    /// null | {"prompt_tokens","completion_tokens","total_tokens"} — после normalizeUsage.
+    /// null | {"prompt_tokens","completion_tokens","total_tokens"[,"cached_tokens"]} — после normalizeUsage.
     pub usage: Option<Value>,
     /// 429 встречался в ходе ретраев — JS-обёртка режет семафоры (AIMD).
     pub throttled: bool,
@@ -206,11 +206,26 @@ pub fn normalize_usage(raw: &Value) -> Option<Value> {
     } else {
         prompt_tokens + completion_tokens
     };
-    Some(json!({
+    let mut out = json!({
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
-    }))
+    });
+    // Кэш префикса (AIR-006): первое не-null из полей разных провайдеров — как `??` в JS.
+    let cached_raw = [
+        raw.get("prompt_tokens_details").and_then(|d| d.get("cached_tokens")),
+        raw.get("cached_tokens"),
+        raw.get("prompt_cache_hit_tokens"),
+        raw.get("cache_read_input_tokens"),
+    ]
+    .into_iter()
+    .find(|v| matches!(v, Some(x) if !x.is_null()))
+    .flatten();
+    let cached = js_number(cached_raw);
+    if cached.is_finite() && cached >= 0.0 {
+        out["cached_tokens"] = json!(cached);
+    }
+    Some(out)
 }
 
 /// JS truthiness для JSON-значений.

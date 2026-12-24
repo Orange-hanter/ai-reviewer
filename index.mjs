@@ -34,7 +34,7 @@ export { loadReviewConfig, parseCli } from './lib/config.mjs';
 export { createReviewEngine } from './lib/engine.mjs';
 export { createLlmClient } from './lib/llm.mjs';
 export { createOllamaClient } from './lib/ollama.mjs';
-export { createCostTracker, estimateCost, formatCostStickyLine, loadPriceMap } from './lib/cost.mjs';
+export { createCostTracker, estimateCost, formatCostStickyLine, loadPriceMap, usageEventFields } from './lib/cost.mjs';
 export {
   scoreGoldCase, aggregateBenchmark, scoreFromRecord, locationMatches, DEFAULT_LOCATION_TOLERANCE,
 } from './lib/benchmark.mjs';

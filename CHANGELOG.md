@@ -3,12 +3,146 @@ type: journal
 status: active
 owner: ai-reviewer
 source_of_truth: true
-last_updated: 2026-09-10
+last_updated: 2026-11-17
 ---
 
 # Changelog
 
 ## Unreleased
+
+- fix: auto-triage узнаёт свои нити (REL-005). GraphQL отдаёт автора-бота без суффикса
+  (`github-actions`), allowlist записан в форме REST (`github-actions[bot]`), и все нити
+  пропускались как `untrusted_author`: auto-triage не закрыл ни одной. Пустой
+  `REVIEW_TRUSTED_AUTHORS=` теперь действует и здесь. Resolve идёт раньше ответа: при нехватке
+  прав в нити не остаётся ответа о закрытии. Для потребителя: нити движка начнут закрываться
+  сами; отключить — `REVIEW_AUTO_TRIAGE=0`.
+
+- fix: у синхронных вызовов Rust-бинарей есть таймаут (REL-001). Прогон мог висеть часами:
+  бинарь ждал конца stdin, а event loop стоял в `execFileSync`. Все 24 обёртки зовут бинарь
+  через `execRustBin` (`lib/rust-bin.mjs`): 30 с (`AI_REVIEWER_RUST_TIMEOUT_MS`), один повтор с
+  записью в stderr, затем ошибка. На JS-копию таймаут не
+  переводит; исход прогона — по `REVIEW_LLM_REQUIRED` (по умолчанию merge заблокирован).
+
+- fix: пониженная находка не блокирует merge при любом `REVIEW_BLOCK_ON` (RFC 23). verifier
+  и refutation понижают в minor/nit, и с minor в `REVIEW_BLOCK_ON` понижение блок не
+  снимало — гейт игнорировал вердикт судьи. Теперь находка с `verifierStatus: downgraded`
+  или `refutationStatus: downgraded*` выходит из уровня блока и не голосует за консенсус
+  кластера, а пониженная refutation'ом не уходит к verifier'у. Дефолтный конфиг не
+  меняется. Только в Rust: без бинарей deprecated JS-гейт ведёт себя по-старому.
+
+- fix: промпты жюри и verifier'а берут порог и уровни блока из конфига гейта. Раньше порог
+  0.8 и `critical/major` были записаны в текст промпта, и при `REVIEW_CONFIDENCE_MIN` ≠ 0.8
+  или своём `REVIEW_BLOCK_ON` модель калибровалась по правилу, которого гейт не применяет:
+  с порогом 0.7 подозрения 0.7–0.79, названные в промпте «риском, не блокером», блокировали
+  merge. Теперь правило блока, шкала confidence (перестроена на порог), потолок для
+  синтаксических претензий, ставки verifier'а и схема refutation собираются из `cfg.gate`.
+  С дефолтным конфигом промпт побайтово прежний. Без Rust-бинаря `prompt` deprecated
+  JS-промпт по-прежнему называет дефолты.
+
+- Вход и выход LLM — на английском (RFC 22): находки (`title`, `body`, `summary`), `reason`
+  verifier'а и `advisorClaims`, пункты ролей; правила профилей `.ai-reviewer.json` и
+  `public-benchmark`, блок blast-radius, маркеры усечения и нового файла, текст blast-находки.
+  Цель — меньше completion-токенов (−30% в замере RFC 20). FP-паттерны пакета получили
+  английские альтернативы. Обвязка sticky-комментария остаётся русской. Первый прогон после
+  обновления один раз покажет перенесённые находки как «новые + снятые»: ключ находки
+  строится из заголовка.
+## 0.8.4 — телеметрия prompt cache: cached_tokens в llm_call, hit % по callType — 2026-12-11
+
+Пин потребителя — `v0.8.4`. Хотфикс от `v0.8.3`: вошёл только #86. Unreleased из `main`
+(RFC 22, RFC 23, пороги в промптах) по-прежнему ждёт gold A/B.
+
+- feat: телеметрия prompt cache (AIR-006 в Orakul). Нормализация usage (JS и Rust) берёт
+  `cached_tokens` из ответа провайдера: `prompt_tokens_details.cached_tokens` (OpenAI,
+  OpenRouter), `prompt_cache_hit_tokens` (DeepSeek), `cache_read_input_tokens` (Anthropic).
+  Каждое событие `llm_call` с usage несёт `cached_tokens` либо `provider_omits: true` —
+  иначе 0% hit не отличить от «провайдер не сказал». `aggregateMetrics` копит `llm.cache`
+  по `callType`, отчёт метрик печатает строку `Prompt cache (hit % prompt-токенов)`.
+
+## 0.8.3 — blast-radius: символ из файла вне графа, омоним в нескольких файлах PR — 2026-12-11
+
+Пин потребителя — `v0.8.3`. Хотфикс от `v0.8.2`: вошёл только #84. Unreleased из `main`
+(RFC 22, RFC 23, пороги в промптах) по-прежнему ждёт gold A/B.
+
+- fix: blast-radius не берёт чужой seed для символа из файла, которого нет в графе
+  (PLAT-084). Символ объявлен в изменённом файле вне графа (Python-скрипт вне корня графа,
+  язык без экстрактора), а своего узла в PR у него нет → graphify не спрашиваем: по одному
+  имени он находил одноимённый узел в чужом файле (`block` из `.py` получал blast TS-узла)
+  или отвечал `Ambiguous` по подстроке (`sub` → 24 узла). Причина `symbol_outside_graph`,
+  в `unresolved_symbols` — запись `kind: outside_graph` с `files`. Реэкспорт
+  (`export { foo } from './bar'`) не задет: файл вне графа должен сам объявлять символ.
+  В Orakul это 14 из 15 «неразрешённых» за 27 прогонов декабря.
+
+- fix: омоним, объявленный в нескольких файлах PR (`register` в трёх роутерах), больше не
+  остаётся неразрешённым: запрос по id каждого своего узла, зависимые объединяются. Все эти
+  узлы изменены PR — чужого seed среди них нет. Сбой одного запроса не отменяет ответы по
+  остальным; `retried_id` перечисляет id через запятую.
+
+## 0.8.2 — blast-radius понимает ответы graphify 0.9.111 — 2026-11-17
+
+Пин потребителя — `v0.8.2`. Хотфикс от `v0.8.1`: в него не вошло ничего из Unreleased в
+`main` (RFC 22, RFC 23, пороги в промптах) — для них нужен gold A/B до релиза.
+
+- fix: graphify 0.9.111 пишет «символ не разрешён» в stderr и выходит с ненулевым кодом:
+  омоним — `Ambiguous: '<name>' matches N nodes …` (exit 3), нет узла — `No unique node
+  match` (exit 4). Движок принимал это за сбой CLI (`graphify_error`): омоним с одним узлом в
+  файлах PR больше не разрешался повтором по id и пропадал из blast-radius. Теперь ненулевой
+  выход с известным ответом читается как ответ, `unresolved.reply` получил значение
+  `ambiguous`; прочий ненулевой выход — по-прежнему `graphify_error`, убитый по таймауту —
+  `graphify_timeout`. Без индекса графа `kind: ambiguous` — только для ответа `Ambiguous:`.
+  Ответы 0.9.99 (stdout, exit 0) разбираются как раньше.
+- Шаблон `examples/ci/pr-review.yml` пинит `graphifyy` 0.9.111.
+
+## 0.8.1 — Rust-бинари darwin-arm64 собираются на macos-15 — 2026-11-02
+
+Пин потребителя — `v0.8.1`; код движка тот же, что в `v0.8.0`. У `v0.8.0` нет архивов
+Rust-бинарей: job darwin-arm64 в `release-binaries` отменялся на старте — образ `macos-14`
+выводится из эксплуатации 2026-11-02 (brownout, actions/runner-images#13518), а без всех
+трёх сборок шаг загрузки в релиз пропускается. Сборка darwin-arm64 переведена на `macos-15`.
+
+## 0.8.0 — verifier mimo-v2.6-pro по умолчанию, blast-находки только о затронутых символах — 2026-11-02
+
+Пин потребителя — `v0.8.0`. Формат футера sticky, namespace маркеров, контракты `swarm` /
+`export` / `structure` с `v0.7.0` не менялись. Минорная версия — из-за смены verifier'а по
+умолчанию: он решает, какие находки доходят до гейта. Откат — `REVIEW_VERIFIER_MODEL: deepseek-v4-pro`.
+
+- **Наблюдаемость blast-radius: имена неразрешённых символов** — метрики плана
+  (`blast_radius` в observability JSONL) получили `unresolved_symbols`: до 30 записей
+  `{symbol, kind, reply, candidates, in_pr}`. `kind` — по индексу графа: `ambiguous` — имя у
+  нескольких узлов, а в файлах PR их `in_pr` (0 или ≥ 2, иначе сработало бы разрешение омонима
+  BLV-007; при `in_pr` = 1 запись содержит `retried_id` — повтор по id тоже отвергнут);
+  `not_found` — узла с таким именем нет; `unique_in_index` — узел один, но graphify его не
+  принял. `reply` — ответ graphify (`no_unique_match` / `no_node`). Имя длиннее 120 символов
+  обрезается с `truncated: true` и исходной `length`. Раньше был только счётчик `symbol_unresolved`
+  (в Orakul — 55 из 372 символов за 20 прогонов), и разобрать остаток было нечем.
+
+- **Verifier по умолчанию** — `mimo-v2.6-pro` вместо `deepseek-v4-pro` (`REVIEW_VERIFIER_MODEL`,
+  JS и Rust; шаблон `examples/ci/pr-review.yml`; пробник). JSON ok на `low` и `none`, ~0,7–1,0 с
+  (`docs/model-tuning.md`). Вернуть прежнего судью: `REVIEW_VERIFIER_MODEL: deepseek-v4-pro`.
+### Изменено — `graphifyy` 0.9.87 → 0.9.99
+
+- Шаблон CI (`examples/ci/pr-review.yml`) и `docs/model-tuning.md`: пин и ключ кэша venv.
+  Вывод `graphify affected` на одном `graph.json` под 0.9.87 и 0.9.99 побайтно совпал
+  (5 символов, Orakul `7ada7043`), строка `Built from commit` в `GRAPH_REPORT.md` на месте.
+  Замеры RFC 21 сделаны на 0.9.87 и не пересчитывались.
+### Добавлено — ревью PR самого движка в CI
+
+`.github/workflows/pr-review.yml`: PR в `main` ревьюятся движком base-ревизии (чекаут по
+`base.sha`, сборка cargo по его `Cargo.lock`, профиль `.ai-reviewer.json` из base), Ollama
+Cloud с отдельным ключом, ростер — как в шаблоне потребителя. Нужен секрет `OLLAMA_API_KEY`;
+без него ревью пропускается.
+Разбор — `docs/integration.md`, «Ревью PR самого движка».
+
+### Исправлено — blast-находки о символах, которых PR не трогал (BLV-011, [RFC 21](proposals/21-blast-verification.md))
+
+Orakul PR #660 добавил необязательный параметр в `OnUpdate` в `types.ts`, а отчёт показал шесть
+непроверенных находок «Код вне PR зависит от … — проверьте совместимость», в том числе про
+`OnCreate` и `ShowToast`, которых PR не менял.
+- Добор символов blast-radius из изменённого файла — только экспорты, охватывающие изменённые
+  строки, а не все экспорты файла (`collectBlastSymbols(…, { diff })`, Rust). Без бинаря —
+  прежнее поведение deprecated JS-копии.
+- Аннотация типа (`onUpdate: OnUpdate;`, `as`/`extends`/`implements`/`satisfies S`) считается
+  использованием символа: находка о типе переносится на эту строку и идёт к verifier'у вместо
+  `minor` / `unverified` «только импорт».
 
 ## 0.7.0 — проверка blast-находок включена по умолчанию (RFC 21) — 2026-10-22
 
