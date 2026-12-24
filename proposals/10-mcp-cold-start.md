@@ -53,7 +53,7 @@ last_updated: 2026-09-29
 
 1. usable `AI_REVIEWER_ROOT` (не плейсхолдер) → должен содержать `bin/pr-review-mcp.mjs`, иначе `exit 1`.
 2. файл `$(pluginDir)/.engine-root` (абсолютный путь клона; не в git).
-3. предки `cwd`, пока нет `bin/pr-review-mcp.mjs`.
+3. ~~предки `cwd`, пока нет `bin/pr-review-mcp.mjs`.~~ *Снято 2026-12-24: `cwd` plugin MCP — открытое окно Cursor, недоверенный каталог; похожий на клон пакета репозиторий получал бы свой код на исполнение.*
 4. если лаунчер живёт в `…/cursor-plugin/bin` внутри клона — `../..`.
 
 `REVIEW_MCP_ROOT`: usable env → иначе engine. `STRUCTURE_MCP_ROOT` = тот же, если не задан отдельно.
