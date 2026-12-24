@@ -973,7 +973,7 @@ async function runCallees(env, { broken = false } = {}) {
         seen.push(ctx);
         return candidates.map((_, i) => ({ candidateIndex: i, decision: 'rejected', reason: 'r' }));
       },
-      env: { REVIEW_VERIFIER: '1', ...env },
+      env: { REVIEW_VERIFIER: '1', REVIEW_INCREMENTAL_STATE: join(root, 'state.json'), ...env },
       mutateDeps: (deps) => {
         deps.readOutsideFile = async (path) => {
           reads.push(path);
@@ -983,7 +983,8 @@ async function runCallees(env, { broken = false } = {}) {
       },
     });
     const events = (await readFile(join(root, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-    return { seen, reads, event: events.find((r) => r.type === 'verifier_callees') };
+    const state = env.REVIEW_INCREMENTAL ? JSON.parse(await readFile(join(root, 'state.json'), 'utf8')) : null;
+    return { seen, reads, state, event: events.find((r) => r.type === 'verifier_callees') };
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -995,6 +996,13 @@ test('callees (RFC 25): rate limit из другого файла попадае
   assert.match(seen[0].referencedCode, /2: app\.use\('\/api\/pos\/telemetry', rateLimit\(\{ max: 120 \}\)\);/);
   assert.match(seen[0].referencedCode, /`parseBatch` — server\/body\.ts:1\nexport function parseBatch/);
   assert.deepEqual([event.bodies, event.mounts, event.dropped, event.unresolved], [1, 1, 0, 0]);
+});
+
+test('callees (RFC 25): находка снята по коду другого файла — её файл не считается просмотренным', { skip: skipNoContract }, async () => {
+  const on = await runCallees({ REVIEW_VERIFIER_CALLEES: '1', REVIEW_INCREMENTAL: '1' });
+  assert.deepEqual(Object.keys(on.state.hashes), []);
+  const off = await runCallees({ REVIEW_INCREMENTAL: '1' });
+  assert.deepEqual(Object.keys(off.state.hashes), ['server/telemetry.ts']);
 });
 
 test('callees (RFC 25): выключено — файлы не читаются; сбой чтения — вердикт как раньше', { skip: skipNoContract }, async () => {

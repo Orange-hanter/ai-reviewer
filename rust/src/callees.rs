@@ -8,15 +8,20 @@
 //! Диск модуль не читает. Не хватает файла — его пути возвращаются в `needs`, вызывающий читает
 //! их (`deps.readOutsideFile`) и зовёт ещё раз. Глубина — один шаг.
 //!
-//! Конец объявления определяется по отступу, а не лексером: ошибка стоит лишних или недостающих
-//! строк в показанном коде, а не вердикта.
+//! Текст пишет автор PR, поэтому объявления, импорты и `.use(…)` ищутся по маске, где комментарии и
+//! литералы стёрты (`contract::lex::mask`): закомментированная проверка — не доказательство. Файл
+//! без однозначной маски и имя с двумя объявлениями пропускаются (`unresolved`). Конец объявления
+//! определяется по отступу: ошибка стоит лишних или недостающих строк в показанном коде.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+
+use crate::contract::lex::{mask, Lang};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -33,8 +38,8 @@ pub struct Candidate {
 #[serde(rename_all = "camelCase", default)]
 pub struct Input {
     pub candidates: Vec<Candidate>,
-    /// Полные тексты прочитанных файлов.
-    pub files: HashMap<String, String>,
+    /// Путь → полный текст; `null` — файла нет.
+    pub files: HashMap<String, Option<String>>,
     /// Пути, которые знает граф: по ним разрешаются алиасы (`@/…`).
     pub known: Vec<String>,
     /// Файл находки → файлы, которые его импортируют.
@@ -52,7 +57,7 @@ pub struct Metrics {
     pub mounts: usize,
     /// Не влезло в лимит.
     pub dropped: usize,
-    /// Импорт есть, а файл или объявление не найдены.
+    /// Файл не прочитан или не разобран, объявление не найдено или неоднозначно.
     pub unresolved: usize,
     pub chars: usize,
 }
@@ -61,8 +66,8 @@ pub struct Metrics {
 pub struct Output {
     pub text: String,
     pub metrics: Metrics,
-    /// Файлы, которых не хватило: в каждой группе достаточно первого существующего.
-    pub needs: Vec<Vec<String>>,
+    /// Файлы, которых не хватило.
+    pub needs: Vec<String>,
 }
 
 /// ±строк вокруг находки, где собираются вызовы.
@@ -106,11 +111,31 @@ struct Import {
     name: String,
 }
 
+/// Файл построчно: как есть и с маской; строки и символы в них совпадают.
+struct Source<'a> {
+    lines: Vec<&'a str>,
+    code: Vec<String>,
+}
+
+impl<'a> Source<'a> {
+    fn new(path: &str, text: &'a str) -> Option<Self> {
+        let code: Vec<String> = mask(text, Lang::of(path))?.split('\n').map(str::to_string).collect();
+        Some(Source { lines: text.split('\n').collect(), code })
+    }
+
+    /// Код ли символ с байтовой позицией `at` в строке `line`.
+    fn is_live(&self, line: usize, at: usize) -> bool {
+        let raw = self.lines[line];
+        self.code[line].chars().nth(raw[..at].chars().count()) == raw[at..].chars().next()
+    }
+}
+
 /// Локальное имя → откуда оно импортировано.
-fn imports(lines: &[&str], python: bool) -> HashMap<String, Import> {
+fn imports(src: &Source, python: bool) -> HashMap<String, Import> {
     static JS: OnceLock<Regex> = OnceLock::new();
     static REQUIRE: OnceLock<Regex> = OnceLock::new();
     static PY: OnceLock<Regex> = OnceLock::new();
+    let lines = &src.lines;
     let mut out = HashMap::new();
     let mut add = |local: &str, name: &str, spec: &str| {
         if !local.is_empty() && local.chars().all(is_word) {
@@ -123,7 +148,7 @@ fn imports(lines: &[&str], python: bool) -> HashMap<String, Import> {
         let start = i;
         i += 1;
         let opens = if python { line.starts_with("from ") } else { line.starts_with("import") || line.contains("require(") };
-        if !opens || line.len() > 2_000 {
+        if !opens || line.len() > 2_000 || !src.is_live(start, 0) {
             continue;
         }
         let mut stmt = line.trim().to_string();
@@ -164,25 +189,30 @@ fn imports(lines: &[&str], python: bool) -> HashMap<String, Import> {
     out
 }
 
-/// Пути, где может лежать модуль, от вероятных к маловероятным. Пакет — пусто.
-fn module_paths(importer: &str, spec: &str, known: &HashSet<&str>) -> Vec<String> {
-    let with_exts = |base: &str| -> Vec<String> {
+/// Где может лежать модуль. Каждая группа — одно место: два существующих файла в ней значат, что
+/// ответ зависит от сборки, а не от текста импорта. Следующая группа — запасная (`x/index.ts`).
+/// Пакет и неизвестный алиас — пусто.
+fn module_paths(importer: &str, spec: &str, known: &HashSet<&str>) -> Vec<Vec<String>> {
+    let with_exts = |base: &str| -> Vec<Vec<String>> {
         let ext = base.rsplit_once('.').map(|(_, e)| e).filter(|e| EXTS.contains(e));
         let stem = ext.map_or(base, |e| &base[..base.len() - e.len() - 1]);
-        let mut v: Vec<String> = match ext {
+        let all = |exts: &[&str]| exts.iter().map(|e| format!("{stem}.{e}")).collect::<Vec<_>>();
+        match ext {
             // `./x.js` в TypeScript — это `x.ts`
-            Some("js" | "mjs" | "cjs" | "jsx") => vec![format!("{stem}.ts"), format!("{stem}.tsx"), base.to_string()],
-            Some(_) => vec![base.to_string()],
-            None => ["ts", "tsx", "js", "mjs", "jsx"].iter().map(|e| format!("{stem}.{e}")).collect(),
-        };
-        if ext.is_none() {
-            v.extend(["ts", "tsx", "js"].iter().map(|e| format!("{base}/index.{e}")));
+            Some("js") => vec![all(&["js", "ts", "tsx"])],
+            Some("mjs") => vec![all(&["mjs", "mts"])],
+            Some("cjs") => vec![all(&["cjs", "cts"])],
+            Some("jsx") => vec![all(&["jsx", "tsx"])],
+            Some(e) => vec![all(&[e])],
+            None => vec![
+                all(&["ts", "tsx", "js", "mjs", "jsx"]),
+                ["ts", "tsx", "js"].iter().map(|e| format!("{base}/index.{e}")).collect(),
+            ],
         }
-        v
     };
     let mut dir: Vec<&str> = importer.split('/').collect();
     dir.pop();
-    let relative: Vec<String> = if is_python(importer) {
+    if is_python(importer) {
         let dots = spec.chars().take_while(|&c| c == '.').count();
         let rest = spec[dots..].replace('.', "/");
         if rest.is_empty() {
@@ -193,8 +223,8 @@ fn module_paths(importer: &str, spec: &str, known: &HashSet<&str>) -> Vec<String
         }
         // без точек модуль лежит рядом с файлом либо от корня репозитория
         let near = dir.iter().copied().chain([rest.as_str()]).collect::<Vec<_>>().join("/");
-        let bases = if dots == 0 { vec![near, rest.clone()] } else { vec![near] };
-        bases.iter().flat_map(|b| [format!("{b}.py"), format!("{b}/__init__.py")]).collect()
+        let bases: IndexSet<String> = if dots == 0 { [near, rest].into() } else { [near].into() };
+        vec![bases.iter().flat_map(|b| [format!("{b}.py"), format!("{b}/__init__.py")]).collect()]
     } else if spec.starts_with('.') {
         for seg in spec.split('/') {
             match seg {
@@ -210,32 +240,29 @@ fn module_paths(importer: &str, spec: &str, known: &HashSet<&str>) -> Vec<String
         with_exts(&dir.join("/"))
     } else if let Some(rest) = ["@/", "~/", "#/"].iter().find_map(|p| spec.strip_prefix(p)) {
         // Корень алиаса задан в tsconfig; берём файл графа с таким хвостом, если он один.
-        let tails: Vec<String> = with_exts(rest).iter().map(|t| format!("/{t}")).collect();
+        let tails: Vec<String> = with_exts(rest).concat().iter().map(|t| format!("/{t}")).collect();
         let hits: BTreeSet<&str> = known.iter().copied().filter(|k| tails.iter().any(|t| k.ends_with(t.as_str()))).collect();
-        return if hits.len() == 1 { hits.iter().map(|s| s.to_string()).collect() } else { Vec::new() };
+        if hits.len() == 1 { vec![hits.iter().map(|s| s.to_string()).collect()] } else { Vec::new() }
     } else {
-        return Vec::new();
-    };
-    match relative.iter().find(|p| known.contains(p.as_str())) {
-        Some(p) => vec![p.clone()],
-        None => relative,
+        Vec::new()
     }
 }
 
 /// Объявление на строке `decl` видно на строке `at`: между ними нет строки с меньшим отступом, то
 /// есть блок объявления не закрылся. Иначе `const id` из соседнего обработчика сошёл бы за свой.
-fn in_scope(lines: &[&str], decl: usize, at: usize) -> bool {
-    let base = indent(lines[decl]);
+fn in_scope(lines: &[String], decl: usize, at: usize) -> bool {
+    let base = indent(&lines[decl]);
     base == 0 || lines[decl.min(at)..=decl.max(at)].iter().all(|l| l.trim().is_empty() || indent(l) >= base)
 }
 
 /// Строка (с 0), где объявлено имя: видимое на строке `at` либо, без неё, экспорт модуля —
-/// только верхний уровень.
-fn find_decl(lines: &[&str], name: &str, python: bool, at: Option<usize>) -> Option<usize> {
+/// только верхний уровень. Из видимых берётся самое вложенное; два на одном уровне — `None`.
+/// `lines` — маска: объявление в комментарии или шаблоне не находится.
+fn find_decl(lines: &[String], name: &str, python: bool, at: Option<usize>) -> Option<usize> {
     static DEFAULT: OnceLock<Regex> = OnceLock::new();
     if name == "default" {
         let line = lines.iter().position(|l| l.starts_with("export default "))?;
-        let m = re(&DEFAULT, r"^export default ([\w$]+)\s*;?\s*$").captures(lines[line]);
+        let m = re(&DEFAULT, r"^export default ([\w$]+)\s*;?\s*$").captures(&lines[line]);
         return m.and_then(|m| find_decl(lines, &m[1], python, at)).or(Some(line));
     }
     let n = regex::escape(name);
@@ -247,20 +274,29 @@ fn find_decl(lines: &[&str], name: &str, python: bool, at: Option<usize>) -> Opt
         )
     };
     let decl = Regex::new(&pattern).ok()?;
-    let visible = |i: usize| at.map_or(indent(lines[i]) == 0, |at| in_scope(lines, i, at));
+    let visible = |i: usize| at.map_or(indent(&lines[i]) == 0, |at| in_scope(lines, i, at));
     let hits: Vec<usize> =
-        (0..lines.len()).filter(|&i| lines[i].len() < 2_000 && decl.is_match(lines[i]) && visible(i)).collect();
-    // перегрузки TypeScript — сигнатуры без тела; нужна реализация
-    let overload = |i: &usize| lines[*i].contains("function") && lines[*i].trim_end().ends_with(';');
-    hits.iter().find(|i| !overload(i)).or(hits.first()).copied()
+        (0..lines.len()).filter(|&i| lines[i].len() < 2_000 && decl.is_match(&lines[i]) && visible(i)).collect();
+    // тип с именем значения и перегрузки TypeScript (сигнатуры без тела) уступают реализации
+    let secondary = |i: &usize| {
+        let (l, last) = (lines[*i].trim(), lines[decl_end(lines, *i)].trim());
+        l.contains("function") && last.ends_with(';') && !last.starts_with('}') || l.split_whitespace().take(3).any(|w| w == "type" || w == "interface")
+    };
+    let main: Vec<usize> = hits.iter().copied().filter(|i| !secondary(i)).collect();
+    if main.is_empty() {
+        return hits.first().copied();
+    }
+    let depth = main.iter().map(|&i| indent(&lines[i])).max()?;
+    let mut inner = main.into_iter().filter(|&i| indent(&lines[i]) == depth);
+    inner.next().filter(|_| inner.next().is_none())
 }
 
 /// Последняя строка объявления (с 0): дальше идёт строка с тем же или меньшим отступом, которая
 /// не закрывает скобку.
-fn decl_end(lines: &[&str], start: usize) -> usize {
-    let base = indent(lines[start]);
+fn decl_end<S: AsRef<str>>(lines: &[S], start: usize) -> usize {
+    let base = indent(lines[start].as_ref());
     let mut end = start;
-    for (i, line) in lines.iter().enumerate().skip(start + 1) {
+    for (i, line) in lines.iter().map(AsRef::as_ref).enumerate().skip(start + 1) {
         if line.trim().is_empty() {
             continue;
         }
@@ -311,40 +347,58 @@ struct Item {
 struct Ctx<'a> {
     input: &'a Input,
     known: HashSet<&'a str>,
-    needs: IndexSet<Vec<String>>,
+    needs: IndexSet<String>,
+    sources: HashMap<String, Option<Rc<Source<'a>>>>,
     dropped: usize,
     unresolved: usize,
 }
 
 impl<'a> Ctx<'a> {
-    fn read(&mut self, paths: Vec<String>) -> Option<(String, Vec<&'a str>)> {
+    /// Единственный существующий файл первой непустой группы. `None` — чего-то ещё не читали (пути
+    /// попали в `needs`), файла нет, их несколько либо он не разобран.
+    fn read(&mut self, groups: Vec<Vec<String>>) -> Option<(String, Rc<Source<'a>>)> {
         let input: &'a Input = self.input;
-        if let Some(p) = paths.iter().find(|p| input.files.contains_key(*p)) {
-            return Some((p.clone(), input.files[p].split('\n').collect()));
+        let mut found = None;
+        for group in &groups {
+            let missing: Vec<&String> = group.iter().filter(|p| !input.files.contains_key(*p)).collect();
+            if !missing.is_empty() {
+                self.needs.extend(missing.into_iter().cloned());
+                break;
+            }
+            let hits: Vec<_> = group.iter().filter_map(|p| Some((p, input.files.get(p)?.as_deref()?))).collect();
+            if !hits.is_empty() {
+                found = (hits.len() == 1).then(|| hits[0]);
+                break;
+            }
         }
-        if !paths.is_empty() {
-            self.needs.insert(paths);
+        let source = found.and_then(|(path, text)| {
+            let source = self.sources.entry(path.clone()).or_insert_with(|| Source::new(path, text).map(Rc::new)).clone();
+            source.map(|s| (path.clone(), s))
+        });
+        if source.is_none() {
+            self.unresolved += 1;
         }
-        None
+        source
     }
 
     fn candidate(&mut self, c: &Candidate) -> Vec<Item> {
         if !is_code(&c.file) || c.line == 0 {
             return Vec::new();
         }
-        let Some((_, src)) = self.read(vec![c.file.clone()]) else { return Vec::new() };
+        let Some((_, source)) = self.read(vec![vec![c.file.clone()]]) else { return Vec::new() };
+        let src = &source.lines;
         if c.line > src.len() {
             return Vec::new();
         }
         let at = c.line - 1;
         let python = is_python(&c.file);
-        let imported = imports(&src, python);
-        let handler = if python { None } else { handler_start(&src, at) };
+        let imported = imports(&source, python);
+        let handler = if python { None } else { handler_start(&source, at) };
 
-        let mut items = self.mounts(c, &src, at, handler);
+        let mut items = self.mounts(c, src, at, handler);
         let mut spent: usize = items.iter().map(|i| i.text.len()).sum();
         let mut seen: HashSet<String> = HashSet::new();
-        for (name, member) in names(c, &src, at, handler, &imported, python) {
+        for (name, member) in names(c, src, at, handler, &imported, python) {
             let label = member.as_deref().map_or(name.clone(), |m| format!("{name}.{m}"));
             if !seen.insert(label.clone()) {
                 continue;
@@ -359,28 +413,25 @@ impl<'a> Ctx<'a> {
                     if target == "*" {
                         continue;
                     }
-                    let Some((path, lines)) = self.read(paths) else {
-                        self.unresolved += 1;
-                        continue;
-                    };
-                    let decl = find_decl(&lines, target, is_python(&path), None);
+                    let Some((path, found)) = self.read(paths) else { continue };
+                    let decl = find_decl(&found.code, target, is_python(&path), None);
                     if decl.is_none() {
                         self.unresolved += 1;
                     }
-                    decl.map(|d| (path, lines, d))
+                    decl.map(|d| (path, found, d))
                 }
-                None if member.is_none() => find_decl(&src, &name, python, Some(at))
+                None if member.is_none() => find_decl(&source.code, &name, python, Some(at))
                     // уже в окне verifier'а либо сама функция находки
                     .filter(|&d| {
-                        let end = decl_end(&src, d);
+                        let end = decl_end(src, d);
                         let visible = d + self.input.margin >= at && end <= at + self.input.margin;
                         !visible && !(d <= at && at <= end)
                     })
-                    .map(|d| (c.file.clone(), src.clone(), d)),
+                    .map(|d| (c.file.clone(), Rc::clone(&source), d)),
                 None => None,
             };
-            let Some((path, lines, d)) = found else { continue };
-            let text = render(&label, &path, &lines, d);
+            let Some((path, from, d)) = found else { continue };
+            let text = render(&label, &path, &from.lines, d);
             if spent + text.len() > CANDIDATE_CHARS {
                 self.dropped += 1;
                 continue;
@@ -408,17 +459,21 @@ impl<'a> Ctx<'a> {
             self.input.importers.get(&c.file).into_iter().flatten().filter(|p| is_code(p)).take(MAX_IMPORTERS).cloned().collect();
         let mut out = Vec::new();
         for path in importers {
-            let Some((path, lines)) = self.read(vec![path]) else { continue };
-            let own: HashSet<String> = imports(&lines, false)
+            let Some((path, from)) = self.read(vec![vec![path]]) else { continue };
+            let own: HashSet<String> = imports(&from, false)
                 .into_iter()
-                .filter(|(_, imp)| module_paths(&path, &imp.spec, &self.known).contains(&c.file))
+                .filter(|(_, imp)| module_paths(&path, &imp.spec, &self.known).concat().contains(&c.file))
                 .map(|(local, _)| local)
                 .collect();
-            let hits: Vec<String> = lines
+            let hits: Vec<String> = from
+                .lines
                 .iter()
                 .enumerate()
-                .filter(|(_, l)| {
+                .filter(|(i, l)| {
                     let Some(m) = re(&USE, r#"\.use\(\s*['"`](/[^'"`]*)['"`]"#).captures(l) else { return false };
+                    if !from.is_live(*i, m.get(0).map_or(0, |m| m.start())) {
+                        return false;
+                    }
                     let prefix = m[1].trim_end_matches('/');
                     routes.iter().any(|r| r.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
                         || idents(l).iter().any(|(n, owner, _)| owner.is_none() && own.contains(*n))
@@ -439,11 +494,11 @@ impl<'a> Ctx<'a> {
 }
 
 /// Строка, где зарегистрирован обработчик маршрута, внутри которого находка.
-fn handler_start(src: &[&str], at: usize) -> Option<usize> {
+fn handler_start(src: &Source, at: usize) -> Option<usize> {
     static ROUTE: OnceLock<Regex> = OnceLock::new();
     let route = re(&ROUTE, r"\b(?:app|\w*[rR]outer)\.(?:get|post|put|patch|delete)\(");
-    let h = (at.saturating_sub(HANDLER_LOOKBACK)..=at).rev().find(|&i| route.is_match(src[i]))?;
-    (decl_end(src, h) >= at).then_some(h)
+    let h = (at.saturating_sub(HANDLER_LOOKBACK)..=at).rev().find(|&i| route.is_match(&src.code[i]))?;
+    (decl_end(&src.lines, h) >= at).then_some(h)
 }
 
 /// Символы, от которых зависит находка, по убыванию важности: (имя, метод пространства имён).
@@ -527,6 +582,7 @@ pub fn callee_context(input: &Input) -> Output {
         input,
         known: input.known.iter().map(String::as_str).collect(),
         needs: IndexSet::new(),
+        sources: HashMap::new(),
         dropped: 0,
         unresolved: 0,
     };
@@ -579,10 +635,21 @@ mod tests {
     fn input(candidates: Vec<Candidate>, files: &[(&str, &str)]) -> Input {
         Input {
             candidates,
-            files: files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect(),
+            files: files.iter().map(|(p, t)| (p.to_string(), Some(t.to_string()))).collect(),
             margin: 80,
             max_chars: 12_000,
             ..Input::default()
+        }
+    }
+
+    /// Как `collectCallees`: чего нет в `inp.files`, того нет и на диске.
+    fn run(inp: &mut Input) -> Output {
+        loop {
+            let out = callee_context(inp);
+            if out.needs.is_empty() {
+                return out;
+            }
+            inp.files.extend(out.needs.into_iter().map(|p| (p, None)));
         }
     }
 
@@ -590,18 +657,18 @@ mod tests {
     fn missing_files_are_requested_then_shown() {
         let mut inp = input(vec![candidate("app/server/telemetry.ts", 9, "No rate limit")], &[]);
         inp.importers = HashMap::from([("app/server/telemetry.ts".to_string(), vec!["app/server.ts".to_string()])]);
-        assert_eq!(callee_context(&inp).needs, vec![vec!["app/server/telemetry.ts".to_string()]]);
+        assert_eq!(callee_context(&inp).needs, ["app/server/telemetry.ts"]);
 
-        inp.files.insert("app/server/telemetry.ts".into(), ROUTE.into());
+        inp.files.insert("app/server/telemetry.ts".into(), Some(ROUTE.into()));
         let out = callee_context(&inp);
-        assert!(out.needs.contains(&vec!["app/server.ts".to_string()]), "{:?}", out.needs);
-        assert!(out.needs.iter().any(|g| g[0] == "app/server/body.ts" && g.contains(&"app/server/body.js".to_string())));
-        assert!(!out.needs.iter().flatten().any(|p| p.contains("express")), "пакет не ищем: {:?}", out.needs);
+        assert!(out.needs.contains(&"app/server.ts".to_string()), "{:?}", out.needs);
+        assert!(["ts", "js"].iter().all(|e| out.needs.contains(&format!("app/server/body.{e}"))));
+        assert!(!out.needs.iter().any(|p| p.contains("express")), "пакет не ищем: {:?}", out.needs);
 
-        inp.files.insert("app/server.ts".into(), SERVER.into());
-        inp.files.insert("app/server/body.ts".into(), "const MAX = 3;\nexport function parseBatch(raw) {\n  if (!raw) return null;\n  return raw;\n}\nexport const other = 1;\n".into());
-        inp.files.insert("app/server/audit.ts".into(), "export const record = (x) => {\n  log(x);\n};\n".into());
-        let out = callee_context(&inp);
+        inp.files.insert("app/server.ts".into(), Some(SERVER.into()));
+        inp.files.insert("app/server/body.ts".into(), Some("const MAX = 3;\nexport function parseBatch(raw) {\n  if (!raw) return null;\n  return raw;\n}\nexport const other = 1;\n".into()));
+        inp.files.insert("app/server/audit.ts".into(), Some("export const record = (x) => {\n  log(x);\n};\n".into()));
+        let out = run(&mut inp);
         assert!(out.text.contains("2: app.use('/api/pos/telemetry', rateLimit({ max: 120 }));"), "{}", out.text);
         assert!(!out.text.contains("/api/other") && !out.text.contains("/api/pos/tele'"), "{}", out.text);
         assert!(out.text.contains("`parseBatch` — app/server/body.ts:2\nexport function parseBatch(raw) {\n  if (!raw) return null;\n  return raw;\n}"));
@@ -616,7 +683,7 @@ mod tests {
         let server = "import { posRouter } from './pos.js';\napp.use('/api/pos', requireAuth, posRouter);\napp.use('/api/x', y);\n";
         let mut inp = input(vec![candidate("src/pos.ts", 3, "No auth")], &[("src/pos.ts", router), ("src/server.ts", server)]);
         inp.importers = HashMap::from([("src/pos.ts".to_string(), vec!["src/server.ts".to_string()])]);
-        let text = callee_context(&inp).text;
+        let text = run(&mut inp).text;
         assert!(text.contains("2: app.use('/api/pos', requireAuth, posRouter);") && !text.contains("/api/x"), "{text}");
     }
 
@@ -628,7 +695,7 @@ mod tests {
             &[("src/a.ts", src), ("src/range.ts", "export function checkRange() {\n  return 1;\n}\n"), ("src/near.ts", "export function near() {\n  return 2;\n}\n")],
         );
         inp.max_chars = 80;
-        let out = callee_context(&inp);
+        let out = run(&mut inp);
         assert!(out.text.contains("`checkRange`") && !out.text.contains("`near`") && !out.text.contains("`request`"), "{}", out.text);
         assert_eq!(out.metrics.dropped, 1);
     }
@@ -637,12 +704,12 @@ mod tests {
     fn input_parser_far_above_is_found() {
         let filler = "      step();\n".repeat(80);
         let src = format!("import {{ parsePay }} from './pay.js';\napp.post('/pay', async (req, res) => {{\n      const p = parsePay(req.body);\n{filler}      res.json(p);\n}});\n");
-        let inp = input(vec![candidate("src/a.ts", 84, "Leaks")], &[("src/a.ts", &src), ("src/pay.ts", "export function parsePay(raw) {\n  return raw;\n}\n")]);
-        assert!(callee_context(&inp).text.contains("`parsePay` — src/pay.ts:1"));
+        let mut inp = input(vec![candidate("src/a.ts", 84, "Leaks")], &[("src/a.ts", &src), ("src/pay.ts", "export function parsePay(raw) {\n  return raw;\n}\n")]);
+        assert!(run(&mut inp).text.contains("`parsePay` — src/pay.ts:1"));
         // обработчик, который кончился выше находки, — не её
         let after = format!("{src}{}export function g() {{\n  other();\n}}\n", "\n".repeat(40));
-        let inp = input(vec![candidate("src/a.ts", 128, "x")], &[("src/a.ts", &after), ("src/pay.ts", "export function parsePay() {}\n")]);
-        assert!(!callee_context(&inp).text.contains("parsePay"));
+        let mut inp = input(vec![candidate("src/a.ts", 128, "x")], &[("src/a.ts", &after), ("src/pay.ts", "export function parsePay() {}\n")]);
+        assert!(!run(&mut inp).text.contains("parsePay"));
     }
 
     #[test]
@@ -650,17 +717,50 @@ mod tests {
         let src = "import { shared } from './s';\nfunction local() {\n  return 1;\n}\nlocal();\nshared();\nshared();\n";
         let mut second = candidate("src/a.ts", 7, "x");
         second.index = 3;
-        let inp = input(vec![candidate("src/a.ts", 6, "x"), second], &[("src/a.ts", src), ("src/s.ts", "export const shared = () => 1;\n")]);
-        let out = callee_context(&inp);
+        let mut inp = input(vec![candidate("src/a.ts", 6, "x"), second], &[("src/a.ts", src), ("src/s.ts", "export const shared = () => 1;\n")]);
+        let out = run(&mut inp);
         assert_eq!(out.text, "[candidates: 0, 3] `shared` — src/s.ts:1\nexport const shared = () => 1;");
+    }
+
+    #[test]
+    fn commented_out_code_is_not_evidence() {
+        let route = "import { guard } from './guard';\n/*\nimport { guard } from './decoy';\n*/\napp.post('/api/pos/pay', (req, res) => {\n  guard(req.body);\n});\n";
+        let show = |guard: &str, server: &str| {
+            let mut inp = input(
+                vec![candidate("src/a.ts", 6, "x")],
+                &[("src/a.ts", route), ("src/guard.ts", guard), ("src/server.ts", server)],
+            );
+            inp.importers = HashMap::from([("src/a.ts".to_string(), vec!["src/server.ts".to_string()])]);
+            run(&mut inp)
+        };
+        let live = "export function guard(raw) {\n  return raw;\n}\n";
+        let decoy = "export function guard(raw) {\n  if (!raw) throw new Error();\n}\n";
+        for file in [
+            format!("/*\n{decoy}*/\n{live}"),
+            format!("const doc = `\n{decoy}`;\n{live}"),
+            format!("const doc = `${{`\n{decoy}`}}`;\n{live}"),
+        ] {
+            let out = show(&file, "");
+            assert!(out.text.contains("return raw;") && !out.text.contains("throw"), "{file}\n→ {}", out.text);
+            assert!(!out.needs.iter().any(|p| p.contains("decoy")), "{:?}", out.needs);
+        }
+        // два живых объявления или незакрытый шаблон — не угадываем
+        for file in [format!("{decoy}{live}"), format!("const a = `;\n{live}")] {
+            let out = show(&file, "");
+            assert_eq!((out.text.as_str(), out.metrics.unresolved), ("", 1), "{file}");
+        }
+        let server = "/*\napp.use('/api/pos', a);\n*/\n// app.use('/api/pos', b);\nconst s = `\napp.use('/api/pos', c);\n`;\napp.use('/api/пос', x); app.use('/api/pos', d);\napp.use('/api/pos', e);\n";
+        let text = show(live, server).text;
+        assert!(text.contains("9: app.use('/api/pos', e);"), "{text}");
+        assert!(!["a);", "b);", "c);"].iter().any(|s| text.contains(&format!("'/api/pos', {s}"))), "{text}");
     }
 
     #[test]
     fn local_names_respect_scope() {
         let gap = "\n".repeat(90);
         let src = format!("function a() {{\n  const id = one();\n}}\nfunction b() {{\n  const pct = two();\n{gap}  use(id(), pct());\n}}\n");
-        let inp = input(vec![candidate("src/a.ts", 96, "x")], &[("src/a.ts", &src)]);
-        let text = callee_context(&inp).text;
+        let mut inp = input(vec![candidate("src/a.ts", 96, "x")], &[("src/a.ts", &src)]);
+        let text = run(&mut inp).text;
         assert!(text.contains("const pct = two();") && !text.contains("const id"), "{text}");
     }
 
@@ -670,7 +770,7 @@ mod tests {
         let mut inp = input(vec![candidate("app/client/src/a.tsx", 2, "x")], &[("app/client/src/a.tsx", src)]);
         assert!(callee_context(&inp).needs.is_empty());
         inp.known = vec!["app/client/src/lib/price.ts".into()];
-        assert_eq!(callee_context(&inp).needs, vec![vec!["app/client/src/lib/price.ts".to_string()]]);
+        assert_eq!(callee_context(&inp).needs, ["app/client/src/lib/price.ts"]);
         inp.known.push("app/admin/src/lib/price.ts".into());
         assert!(callee_context(&inp).needs.is_empty(), "два кандидата — не угадываем");
     }
@@ -678,19 +778,19 @@ mod tests {
     #[test]
     fn long_body_is_cut_with_marker() {
         let long = format!("export function big(\n  a,\n) {{\n{}}}\nexport const z = 1;\n", "  a();\n".repeat(100));
-        let inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", "import { big } from './b';\nbig();\n"), ("src/b.ts", &long)]);
-        let text = callee_context(&inp).text;
+        let mut inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", "import { big } from './b';\nbig();\n"), ("src/b.ts", &long)]);
+        let text = run(&mut inp).text;
         assert!(text.ends_with("… (lines 61–104 not shown)"), "{text}");
     }
 
     #[test]
     fn python_and_multiline_imports() {
         let src = "from .guard import (\n    nested,\n    other as alias,\n)\n\ndef f():\n    return nested(alias())\n";
-        let inp = input(
+        let mut inp = input(
             vec![candidate("ops/hook.py", 7, "x")],
             &[("ops/hook.py", src), ("ops/guard.py", "def nested(x):\n    if x:\n        return 1\n\n    return 2\n\n\ndef other():\n    pass\n")],
         );
-        let text = callee_context(&inp).text;
+        let text = run(&mut inp).text;
         assert!(text.contains("def nested(x):\n    if x:\n        return 1\n\n    return 2\n\n["), "{text}");
         assert!(text.contains("`alias` — ops/guard.py:8\ndef other():\n    pass"), "{text}");
     }
@@ -700,5 +800,22 @@ mod tests {
         let src = "import { x } from '../../../etc/x';\nx();\n";
         let inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", src)]);
         assert!(callee_context(&inp).needs.is_empty());
+    }
+
+    #[test]
+    fn two_files_for_one_import_are_ambiguous() {
+        let src = "import { guard } from './guard.js';\nguard();\n";
+        let (ts, js) = ("export function guard() {\n  check();\n}\n", "export function guard() {}\n");
+        let mut inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", src), ("src/guard.ts", ts), ("src/guard.js", js)]);
+        let out = run(&mut inp);
+        assert_eq!((out.text.as_str(), out.metrics.unresolved), ("", 1));
+        // перегрузки, в том числе в несколько строк, — не второе объявление
+        let over = format!("export function guard(a: string): void;\nexport function guard(\n  a: number,\n): void;\n{ts}");
+        let mut inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", src), ("src/guard.ts", &over)]);
+        assert!(run(&mut inp).text.contains("src/guard.ts:5\n"));
+        // каталог с index — запасное место, а не второй ответ
+        let src = "import { guard } from './guard';\nguard();\n";
+        let mut inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", src), ("src/guard.ts", ts), ("src/guard/index.ts", js)]);
+        assert!(run(&mut inp).text.contains("check();"));
     }
 }

@@ -359,6 +359,7 @@ async function runVerifierStage(allFindings, {
       const m = callees.metrics;
       log(`verifier: код вызываемых функций${tag} — тел ${m.bodies}, подключений маршрутов ${m.mounts}, ${m.chars} симв.; не влезло ${m.dropped}, не найдено ${m.unresolved}`);
       obs.logEvent('verifier_callees', { batch: i, ...m });
+      if (callees.text) judgedByOtherFiles.push(...batch);
     }
     return engine.verifyFindings(batch, {
       annotated: annotatedScoped, fileContents, blastBlocks, pr, changedFilesSection,
@@ -367,6 +368,8 @@ async function runVerifierStage(allFindings, {
     });
   }
 
+  /** Кандидаты батчей, где verifier видел код из других файлов (RFC 25). */
+  const judgedByOtherFiles = [];
   // Сначала все вызовы, потом одно применение: applyVerifierVerdicts мутирует находки, и
   // сбой посреди батчей не должен оставить набор наполовину применённым.
   const sent = [];
@@ -464,7 +467,12 @@ async function runVerifierStage(allFindings, {
     });
   }
   logFindingsStage(obs, 'after_verifier', applied.findings);
-  return { findings: applied.findings, stats: applied.stats, unavailable: tailUnavailable };
+  // Находка снята или понижена, когда судья видел чужой файл: уйдёт оттуда защита — дифф файла
+  // находки не изменится, и перенос оставил бы её снятой. Такие файлы ревьюятся каждый прогон.
+  const recheckPaths = judgedByOtherFiles
+    .filter((f) => f.verifierStatus === 'rejected' || f.verifierStatus === 'downgraded')
+    .map((f) => f.file);
+  return { findings: applied.findings, stats: applied.stats, unavailable: tailUnavailable, recheckPaths };
 }
 
 /** Публикует inline и чистит устаревшие только после успешного post. */
@@ -1088,6 +1096,8 @@ export function createReviewPipeline(cfg, deps = {}) {
       // Сбой, а не тайм-бюджет: хоть одна модель упала на этом чанке. Перезапуск лечит —
       // поэтому это degraded по REVIEW_LLM_REQUIRED; пропуск по тайм-бюджету — заметка (см. note).
       const failedUncovered = uncoveredChunks.filter((ci) => ok.some((r) => (r.failedChunks || []).includes(ci)));
+      /** Файлы, чьи находки verifier снял по коду других файлов (RFC 25). */
+      let recheckPaths = [];
       const uncoveredPaths = new Set(uncoveredChunks.flatMap((ci) => chunks[ci]?.paths || []));
       if (failedUncovered.length) {
         log(`покрытие: ${failedUncovered.length} из ${chunks.length} частей не отревьюены из-за сбоя модели`, [...new Set(failedUncovered.flatMap((ci) => chunks[ci]?.paths || []))]);
@@ -1267,6 +1277,7 @@ export function createReviewPipeline(cfg, deps = {}) {
           currentFindings = verifierStage.findings;
           const verifierStats = verifierStage.stats;
           const verifierUnavailable = verifierStage.unavailable;
+          recheckPaths = verifierStage.recheckPaths ?? [];
 
           // Перенесённые находки подмешиваем ПОСЛЕ refutation и verifier — намеренно.
           // Обе стадии они уже прошли в том прогоне, где были найдены, и принесли свои
@@ -1385,10 +1396,11 @@ export function createReviewPipeline(cfg, deps = {}) {
             .filter((f) => f.verifierStatus === 'unavailable' || f.verifierStatus === 'overflow')
             .map((f) => f.file),
           ...uncoveredPaths,
+          ...recheckPaths,
         ]);
         const carryable = allFindings.filter((f) => !f.prescan && f.source !== BLAST_FINDING_SOURCE
           && !unverifiedPaths.has(f.file));
-        if (unverifiedPaths.size) log(`инкрементальность: ${unverifiedPaths.size} файл(ов) с непроверенными verifier'ом находками — в следующем прогоне ревьюятся заново`);
+        if (unverifiedPaths.size) log(`инкрементальность: ${unverifiedPaths.size} файл(ов) с непроверенными verifier'ом находками или с вердиктом по коду других файлов — в следующем прогоне ревьюятся заново`);
         await writeIncrementalState(cfg.incremental.stateFile, {
           pr: pr.number,
           headSha,
