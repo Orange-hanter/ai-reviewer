@@ -6,8 +6,8 @@
 //! процессно-зависимы, а бинарь — одноразовый процесс на op.
 //!
 //! Паритет с JS (сверен с эталонной копией в lib/github.mjs):
-//! - URL: path начинается с "http" → как есть, если origin совпадает с api, иначе ошибка;
-//!   остальное — `${api}${path}`
+//! - URL: path начинается с "http" → как есть, остальное — `${api}${path}`; origin
+//!   итогового URL обязан совпасть с origin api, иначе ошибка;
 //!   (относительные Link-URL склеиваются с base api);
 //! - заголовки: Authorization Bearer, Accept (default application/vnd.github+json),
 //!   X-GitHub-Api-Version: 2022-11-28, User-Agent = toolName, Content-Type при body;
@@ -64,17 +64,20 @@ fn url_origin(x: &str) -> Option<String> {
 }
 
 impl GhRequest {
-    /// ghRaw: относительный путь клеится к api; абсолютный URL (Link `rel="next"`)
-    /// проходит, только если его origin совпадает с origin api: запрос несёт
-    /// `Authorization: Bearer`, и адресата токена не должен выбирать ответ сервера.
+    /// ghRaw: относительный путь клеится к api, абсолютный URL (Link `rel="next"`) идёт
+    /// как есть. Origin сверяется у ИТОГОВОГО URL: запрос несёт `Authorization: Bearer`, и
+    /// адресата токена не должен выбирать ответ сервера, а `@host/x` и `.host/x` меняют
+    /// хост именно при склейке.
     /// Редиректы (3xx) проверки не требуют: reqwest снимает Authorization при смене origin.
     pub fn url(&self) -> Result<String, GhError> {
-        if !self.path.starts_with("http") {
-            return Ok(format!("{}{}", self.api, self.path));
-        }
+        let url = if self.path.starts_with("http") {
+            self.path.clone()
+        } else {
+            format!("{}{}", self.api, self.path)
+        };
         let api_origin = url_origin(&self.api);
-        if api_origin.is_some() && url_origin(&self.path) == api_origin {
-            return Ok(self.path.clone());
+        if api_origin.is_some() && url_origin(&url) == api_origin {
+            return Ok(url);
         }
         Err(gh_error(
             format!(
