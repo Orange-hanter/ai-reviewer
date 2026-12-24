@@ -68,6 +68,10 @@ fn string_end(c: &[char], start: usize) -> Result<usize, usize> {
     Err(i.min(c.len()))
 }
 
+/// Дальше этого `/` не ищем конец регулярки: каждый `/` просматривает остаток строки, и на длинной
+/// строке (минифицированный файл) время росло бы квадратично.
+const MAX_SLASH_LINE: usize = 5_000;
+
 enum Slash {
     /// Регулярка, конец — за флагами не следим.
     Regex(usize),
@@ -79,6 +83,9 @@ enum Slash {
 /// Что открывает `/` в `c[start]`; `before` — предшествующий код с конца. `None` — неясно, и от
 /// ответа зависит разбор остатка строки.
 fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option<Slash> {
+    if c[start + 1..].iter().take(MAX_SLASH_LINE).all(|&ch| ch != '\n') && c.len() - start > MAX_SLASH_LINE {
+        return None;
+    }
     let mut before = before.skip_while(|ch| ch.is_whitespace()).peekable();
     let prev = before.peek().copied();
     let regex_expected = match prev {
@@ -390,6 +397,9 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
             _ => None,
         };
         if let Some(end) = end {
+            // И закрытый литерал здесь может быть текстом JSX: апостроф текста в паре с кавычкой из
+            // кода проглотил бы скобку, и объявление кончилось бы раньше времени. Цена — файл со
+            // строкой `"("` не разбирается.
             if lang == Lang::Jsx && !balanced(&c[i..end]) {
                 return None;
             }

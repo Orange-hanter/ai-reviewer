@@ -868,4 +868,18 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             assert_ne!(hidden("a.py", body), Change::Unchanged, "{body}");
         }
     }
+
+    #[test]
+    fn jsx_text_apostrophe_paired_with_code_quote_does_not_split_function() {
+        let body = "export function f(s) {\n  const a = <p>' {/'/.test(s)}\n  </p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n  return x;\n}\n";
+        for path in ["a.tsx", "a.js"] {
+            assert_ne!(hidden(path, body), Change::Unchanged, "{path}");
+        }
+    }
+
+    #[test]
+    fn long_line_with_slashes_is_not_scanned_quadratically() {
+        let line = |v: &str| format!("export function f(a) {{ return a{}; }}\nexport const y = {v};\n", " / a".repeat(200_000));
+        assert_eq!(change_in("a.ts", &line("1"), &line("2"), "f"), Change::Unknown);
+    }
 }
