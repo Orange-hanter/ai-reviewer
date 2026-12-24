@@ -3,7 +3,7 @@
 import './helpers/reference-profile.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile, rm, mkdtemp } from 'node:fs/promises';
+import { writeFile, readFile, realpath, rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -898,6 +898,83 @@ test('blast-verify (RFC 21): файл вызывающего кода не пр�
 test('blast-verify (RFC 21): REVIEW_BLAST_VERIFY=0 — файлы вне PR не читаются', async () => {
   const { reads } = await runBlastVerify({ env: { REVIEW_BLAST_VERIFY: '0' }, readOutsideFile: async () => CALLER_ENTRY });
   assert.deepEqual(reads, [], 'при 0 нынешнее поведение без лишнего чтения');
+});
+
+// BLV-014: находка — только о символе, который PR изменил. Файлы реальные (contentMap читается
+// с диска), поэтому прогон идёт из временного каталога.
+const skipNoContract = !existsSync(defaultRustBin('diff')) || process.env.AI_REVIEWER_DIFF_FORCE_JS === '1'
+  ? 'classifyBlastSymbols — только Rust (бинарь diff)' : false;
+
+async function runBlastChange({ before, after, caller }) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pr-review-blast-change-')));
+  const obsDir = join(root, 'obs');
+  const prevCwd = process.cwd();
+  const lines = (text, sign) => text.split('\n').map((l) => `${sign}${l}`).join('\n');
+  const asked = [];
+  const seen = [];
+  try {
+    await writeFile(join(root, 'foo.ts'), after);
+    process.chdir(root);
+    const { calls } = await runPipeline({
+      diff: `diff --git a/foo.ts b/foo.ts\n--- a/foo.ts\n+++ b/foo.ts\n@@ -1,${before.split('\n').length} +1,${after.split('\n').length} @@\n`
+        + `${lines(before, '-')}\n${lines(after, '+')}`,
+      reviews: [emptyReview()],
+      observabilityDir: obsDir,
+      graphify: {
+        buildBlastRadius: async (symbols) => {
+          asked.push(...symbols);
+          return symbols.includes('foo') ? [BLAST_BLOCK] : [];
+        },
+      },
+      verifyFindings: async (candidates) => {
+        seen.push(...candidates.map((c) => c.blastChange));
+        return candidates.map((_, i) => ({ candidateIndex: i, decision: 'downgrade', severity: 'minor', reason: 'r' }));
+      },
+      env: { REVIEW_VERIFIER: '1', REVIEW_BLAST_VERIFY: '1' },
+      mutateDeps: (deps) => { deps.readOutsideFile = async () => `### lib/caller.ts\n\`\`\`\n${caller}\n\`\`\``; },
+    });
+    const plan = (await readFile(join(obsDir, 'pr-review-runs.jsonl'), 'utf8'))
+      .trim().split('\n').map(JSON.parse).find((r) => r.type === 'plan');
+    return { asked, seen, plan, inReport: calls.upsertSticky[0].includes('Code outside the PR depends on') };
+  } finally {
+    process.chdir(prevCwd);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const FOO = 'export function foo(a: number) {\n  return a;\n}\n';
+const CALLS_FOO = "import { foo } from '../foo';\nconst r = foo(1);";
+const IMPORTS_FOO = "import { foo } from '../foo';\nexport const list = [];";
+
+test('blast (BLV-014): рядом добавлен экспорт — нетронутый символ не идёт в blast-radius', { skip: skipNoContract }, async () => {
+  const r = await runBlastChange({ before: FOO, after: `${FOO}\nexport function bar() {\n  return foo(1);\n}\n`, caller: CALLS_FOO });
+  assert.deepEqual(r.asked, [], 'foo не изменён, bar добавлен этим PR');
+  assert.equal(r.plan.symbolsUntouched, 2);
+  assert.equal(r.inReport, false);
+});
+
+test('blast (BLV-014): изменена сигнатура — находка остаётся и там, где символ только импортирован', { skip: skipNoContract }, async () => {
+  const after = FOO.replace('a: number', 'a: string');
+  const called = await runBlastChange({ before: FOO, after, caller: CALLS_FOO });
+  assert.deepEqual([called.asked, called.seen, called.inReport], [['foo'], ['signature'], true]);
+  const imported = await runBlastChange({ before: FOO, after, caller: IMPORTS_FOO });
+  assert.deepEqual([imported.seen, imported.inReport], [[], true], 'minor без verifier\'а (BLV-010)');
+});
+
+test('blast (BLV-014): изменено только тело — вызов идёт к verifier\'у, голый импорт снимается', { skip: skipNoContract }, async () => {
+  const after = FOO.replace('return a;', 'return a + 1;');
+  const called = await runBlastChange({ before: FOO, after, caller: CALLS_FOO });
+  assert.deepEqual([called.asked, called.seen, called.inReport], [['foo'], ['body'], true]);
+  const imported = await runBlastChange({ before: FOO, after, caller: IMPORTS_FOO });
+  assert.deepEqual([imported.asked, imported.seen, imported.inReport], [['foo'], [], false]);
+  // граф: импортёр модуля, а не символа — имени foo в файле нет
+  const other = "import { bar } from '../mod';\nbar();";
+  assert.equal((await runBlastChange({ before: FOO, after, caller: other })).inReport, false);
+  const dflt = FOO.replace('export function', 'export default function');
+  const renamed = await runBlastChange({ before: dflt, after: dflt.replace('return a;', 'return a + 1;'), caller: other });
+  assert.equal(renamed.inReport, true, 'экспорт по умолчанию: импортёр мог назвать его иначе');
+  const passed = await runBlastChange({ before: FOO, after, caller: "import { foo } from '../foo';\napp.use(foo);" });
+  assert.equal(passed.inReport, true, 'передача без вызова — использование, находка остаётся');
 });
 
 // RFC 21, поток целиком в moa (как в CI-шаблоне): refutation, отбор, verifier, гейт.

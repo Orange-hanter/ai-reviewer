@@ -27,7 +27,7 @@ const {
   scoreFromRecord, locationMatches, DEFAULT_LOCATION_TOLERANCE,
   emitBlastRadiusFindings, resolveBlockers, normalizeFinding, setProfile, resetProfile,
   matchesKnownFalsePositive, redactSecretsForLog,
-  windowFileEntry, buildVerifierFileContents, windowChunkFileContents, findCallLines,
+  windowFileEntry, buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, exportedUnderOtherName,
 } = await import('../index.mjs');
 const {
   buildGraphIndex, resolveUniqueNode, enrichAffectedDep, bareLabel, formatBlastBlock,
@@ -2333,6 +2333,37 @@ test('findCallLines: строки вызова символа, а не импо�
   const jsx = '### a.jsx\n```\nimport Picker from "./Picker.jsx";\nconst a = <Picker\n<PickerX/>\n<Picker/>\n```';
   assert.deepEqual(findCallLines(jsx, 'Picker'), [2, 4], 'BLV-010: JSX-тег — использование компонента, импорт и PickerX — нет');
   assert.deepEqual(findCallLines('### a.js\n```\n<div/>\n```', 'div'), [], 'строчное имя — не компонент');
+});
+
+test('findCallLines: вызов с аргументами типа; symbolMention — нет, только импорт, используется (BLV-014)', () => {
+  const entry = (body) => `### a.ts\n\`\`\`\n${body}\n\`\`\``;
+  assert.deepEqual(findCallLines(entry('const a = foo<Map<K, V>>(1);\nif (foo < x) (y);\nif (foo < x || y > (z)) w;\nfoo<A | B & C>();'), 'foo'), [1, 4]);
+  const cases = {
+    import: [
+      "import {\n  foo,\n  bar,\n} from './foo';\nbar();",
+      "export { foo } from './foo';",
+      'from pkg import foo, bar\nbar()',
+    ],
+    used: [
+      "import { foo } from './foo';\napp.use(foo);",
+      "import { foo as f } from './foo';\nf();",
+      "import f from './foo';\nf();",
+      "import './x'; const y = foo;\nimport { foo } from './foo';",
+    ],
+    absent: ["import { bar } from './mod';\nfoobar();"],
+  };
+  for (const [want, bodies] of Object.entries(cases)) {
+    for (const body of bodies) assert.equal(symbolMention(entry(body), 'foo'), want, body);
+  }
+  assert.equal(symbolMention('не запись', 'foo'), 'used', 'не разобрали — не снимаем');
+  for (const text of ['export default function foo() {}', 'function foo() {}\nexport default memo(foo);', 'export { foo as bar };', 'function foo() {}\nmodule.exports = foo;', 'const foo = 1;\nexport const bar = wrap(foo); // x', 'type foo = 1;\nexport type Bar = foo;']) {
+    assert.equal(exportedUnderOtherName(text, 'foo'), true, text);
+  }
+  for (const text of ['function foo() {}\nexport default {\n  foo,\n};', 'function foo() {}\nexport const bar = foo;', 'function foo() {}\nmodule.exports = {\n  foo };']) {
+    assert.equal(exportedUnderOtherName(text, 'foo'), true, text);
+  }
+  assert.equal(exportedUnderOtherName('export function foo() {}\nexport const x = foo(1);', 'foo'), false);
+  assert.equal(exportedUnderOtherName('export default bar;', 'foo'), false, 'модуль без символа');
 });
 
 test('findCallLines: аннотация типа — использование, строка импорта — нет (BLV-011)', () => {

@@ -62,6 +62,7 @@ flowchart TB
 | `lib/context-window.mjs` | Окна контекста ±`REVIEW_CONTEXT_MARGIN` вокруг изменённых строк (advisors, жюри) и строк-кандидатов (verifier); короткий файл — целиком ([RFC 07](../proposals/07-windowed-file-context.md)) |
 | `lib/incremental.mjs` | Инкрементальный прогон: перенос находок файлов с неизменным входом модели (`REVIEW_INCREMENTAL`, [RFC 05](../proposals/05-incremental-review.md)) |
 | `lib/graphify.mjs` | `graphify affected` → blast-radius изменённых символов |
+| `rust/src/contract.rs` | Изменён ли символ в PR: `unchanged` / `added` / `body` / `signature` / `unknown` — отсев до blast-radius |
 | `lib/blast-findings.mjs` | Детерминированные major по cross-layer/community callers (soft: блок merge только после verifier) |
 | `lib/prescan.mjs`, `lib/astgrep.mjs`, `lib/prescan-shared.mjs` | eslint + ast-grep по изменённым файлам |
 | `lib/engine.mjs` | MoA и consensus, fallback моделей, дедлайн прогона |

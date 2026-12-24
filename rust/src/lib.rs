@@ -10,6 +10,7 @@
 
 pub mod actionability;
 pub mod config;
+pub mod contract;
 pub mod diff;
 pub mod engine;
 pub mod export;
