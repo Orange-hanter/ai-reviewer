@@ -843,6 +843,16 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
     }
 
     #[test]
+    fn python_continuation_in_indent_is_not_indent() {
+        // отступ второй версии — 4, а не 8: вызов вышел из-под `if`
+        let old = "def f(u):\n    if u:\n        log()\n        grant()\n";
+        for cont in ["    \\\n   grant()\n", "    \\\n    grant()\n", "\\\n        grant()\n"] {
+            let new = format!("def f(u):\n    if u:\n        log()\n{cont}");
+            assert_ne!(change_in("a.py", old, &new, "f"), Change::Unchanged, "{new}");
+        }
+    }
+
+    #[test]
     fn python_prefixes_and_star_imports() {
         for body in [
             "def f(d):\n    return\"{\" + g(@) + \"}\"\n",

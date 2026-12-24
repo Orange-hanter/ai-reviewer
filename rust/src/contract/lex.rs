@@ -325,6 +325,10 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
         let next = c.get(i + 1).copied();
         // Перенос инструкции Python: дальше та же логическая строка.
         if lang == Lang::Py && ch == '\\' && next == Some('\n') {
+            // В отступе склейка дала бы другую глубину блока, чем видит Python.
+            if out.text.rsplit('\n').next().is_none_or(|line| line.trim().is_empty()) {
+                return None;
+            }
             out.text.push(' ');
             i += 2;
             continue;
