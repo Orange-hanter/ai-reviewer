@@ -6,7 +6,8 @@
 //! процессно-зависимы, а бинарь — одноразовый процесс на op.
 //!
 //! Паритет с JS (сверен с эталонной копией в lib/github.mjs):
-//! - URL: path начинается с "http" → как есть, иначе `${api}${path}`
+//! - URL: path начинается с "http" → как есть, если origin совпадает с api, иначе ошибка;
+//!   остальное — `${api}${path}`
 //!   (относительные Link-URL склеиваются с base api);
 //! - заголовки: Authorization Bearer, Accept (default application/vnd.github+json),
 //!   X-GitHub-Api-Version: 2022-11-28, User-Agent = toolName, Content-Type при body;
@@ -56,14 +57,35 @@ pub struct GhRequest {
     pub accept: Option<String>,
 }
 
+/// `new URL(x).origin` из JS; `None` — не URL или непрозрачный origin (`"null"`).
+fn url_origin(x: &str) -> Option<String> {
+    let origin = reqwest::Url::parse(x).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
 impl GhRequest {
-    /// ghRaw: абсолютный URL проходит как есть, относительный клеится к api.
-    pub fn url(&self) -> String {
-        if self.path.starts_with("http") {
-            self.path.clone()
-        } else {
-            format!("{}{}", self.api, self.path)
+    /// ghRaw: относительный путь клеится к api; абсолютный URL (Link `rel="next"`)
+    /// проходит, только если его origin совпадает с origin api: запрос несёт
+    /// `Authorization: Bearer`, и адресата токена не должен выбирать ответ сервера.
+    /// Редиректы (3xx) проверки не требуют: reqwest снимает Authorization при смене origin.
+    pub fn url(&self) -> Result<String, GhError> {
+        if !self.path.starts_with("http") {
+            return Ok(format!("{}{}", self.api, self.path));
         }
+        let api_origin = url_origin(&self.api);
+        if api_origin.is_some() && url_origin(&self.path) == api_origin {
+            return Ok(self.path.clone());
+        }
+        Err(gh_error(
+            format!(
+                "GitHub {} {} → чужой origin, ожидался {}: запрос с токеном не отправлен",
+                self.method,
+                self.path,
+                api_origin.as_deref().unwrap_or(&self.api)
+            ),
+            None,
+            false,
+        ))
     }
 
     pub fn accept(&self) -> &str {
@@ -112,7 +134,7 @@ pub fn gh_raw(req: &GhRequest) -> Result<GhResponse, GhError> {
         .method
         .parse::<reqwest::Method>()
         .map_err(|e| gh_error(format!("метод '{}': {e}", req.method), None, false))?;
-    let url = req.url();
+    let url = req.url()?;
     let accept = req.accept().to_string();
     let body = req
         .body
@@ -155,7 +177,20 @@ pub fn gh_raw(req: &GhRequest) -> Result<GhResponse, GhError> {
             .and_then(|h| h.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let text = res.text().unwrap_or_default();
+        // Как `await res.text()` внутри try в JS: обрыв тела (и таймаут на чтении) — сетевой
+        // сбой с тем же ретраем, что у send. Пустая строка вместо ошибки выдавала бы обрыв
+        // за пустую ленту комментариев или пустой дифф.
+        let text = match res.text() {
+            Ok(t) => t,
+            Err(e) => {
+                if attempt < req.http_retries {
+                    std::thread::sleep(Duration::from_secs_f64(backoff_ms(attempt, None) / 1000.0));
+                    attempt += 1;
+                    continue;
+                }
+                return Err(gh_error(e.to_string(), None, true));
+            }
+        };
         if !(200..=299).contains(&status) {
             if is_transient(status) && attempt < req.http_retries {
                 let wait = backoff_ms(attempt, retry_after.as_deref());
