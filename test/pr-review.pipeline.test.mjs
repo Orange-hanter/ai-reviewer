@@ -944,7 +944,7 @@ async function runBlastChange({ before, after, caller }) {
 
 const FOO = 'export function foo(a: number) {\n  return a;\n}\n';
 const CALLS_FOO = "import { foo } from '../foo';\nconst r = foo(1);";
-const IMPORTS_FOO = "import { foo } from '../foo';\nexport const list = [foo];";
+const IMPORTS_FOO = "import { foo } from '../foo';\nexport const list = [];";
 
 test('blast (BLV-014): рядом добавлен экспорт — нетронутый символ не идёт в blast-radius', { skip: skipNoContract }, async () => {
   const r = await runBlastChange({ before: FOO, after: `${FOO}\nexport function bar() {\n  return foo(1);\n}\n`, caller: CALLS_FOO });
@@ -967,6 +967,14 @@ test('blast (BLV-014): изменено только тело — вызов и�
   assert.deepEqual([called.asked, called.seen, called.inReport], [['foo'], ['body'], true]);
   const imported = await runBlastChange({ before: FOO, after, caller: IMPORTS_FOO });
   assert.deepEqual([imported.asked, imported.seen, imported.inReport], [['foo'], [], false]);
+  // граф: импортёр модуля, а не символа — имени foo в файле нет
+  const other = "import { bar } from '../mod';\nbar();";
+  assert.equal((await runBlastChange({ before: FOO, after, caller: other })).inReport, false);
+  const dflt = FOO.replace('export function', 'export default function');
+  const renamed = await runBlastChange({ before: dflt, after: dflt.replace('return a;', 'return a + 1;'), caller: other });
+  assert.equal(renamed.inReport, true, 'экспорт по умолчанию: импортёр мог назвать его иначе');
+  const passed = await runBlastChange({ before: FOO, after, caller: "import { foo } from '../foo';\napp.use(foo);" });
+  assert.equal(passed.inReport, true, 'передача без вызова — использование, находка остаётся');
 });
 
 // RFC 21, поток целиком в moa (как в CI-шаблоне): refutation, отбор, verifier, гейт.

@@ -15,7 +15,7 @@ import { buildRepoPathIndex, listRepoFiles } from './lib/absent-path.mjs';
 import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
 import { routeFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
-import { buildVerifierFileContents, windowChunkFileContents, findCallLines } from './lib/context-window.mjs';
+import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, exportedUnderOtherName } from './lib/context-window.mjs';
 import {
   buildSymbolCards, createLineReader, selectChunkCards, symbolCardsHashInput, symbolCardsOutcome, isAbsenceClaim,
 } from './lib/symbol-cards.mjs';
@@ -204,14 +204,21 @@ async function runVerifierStage(allFindings, {
     // (только импорт, ре-экспорт, передача без вызова) — несовместимость контракта на импорте не
     // проявляется: minor без verifier'а (RFC 21, BLV-010; ложный блок на `.jsx` → `.tsx`).
     let noUsage = 0;
-    // Сигнатура прежняя, использования нет: ни verifier'у, ни читателю PR проверять нечего
-    // (BLV-014) — такая находка снимается, а не остаётся в отчёте как minor.
+    // BLV-014: читателю PR проверять нечего — находка снимается, а не остаётся как minor. Либо
+    // имени в файле нет вовсе (ребро графа — на модуль, а не на символ), либо сигнатура прежняя и
+    // имя стоит только в импорте. Файл вне PR, так что подогнать его текст автор PR не может.
     const dropped = new Set();
+    const nothingToCheck = (f) => {
+      const mention = symbolMention(outside.get(f.file), f.blastSymbol);
+      if (mention === 'import') return f.blastChange === 'body';
+      return mention === 'absent'
+        && ![annotated, ...contentMap.values()].some((text) => exportedUnderOtherName(text, f.blastSymbol));
+    };
     for (const f of allFindings) {
       if (f.source !== BLAST_FINDING_SOURCE || !outside.has(f.file) || !f.blastSymbol) continue;
       const calls = findCallLines(outside.get(f.file), f.blastSymbol);
       if (!calls.length) {
-        if (f.blastChange === 'body') dropped.add(f);
+        if (nothingToCheck(f)) dropped.add(f);
         else if (isBlockTier(f)) {
           f.severity = 'minor';
           f.verifierStatus = 'unverified';
@@ -228,7 +235,7 @@ async function runVerifierStage(allFindings, {
     if (dropped.size) {
       allFindings = allFindings.filter((f) => !dropped.has(f));
       empty = { ...empty, findings: allFindings };
-      log(`verifier: ${dropped.size} blast-находок снято — сигнатура символа прежняя, в файле он только импортирован`);
+      log(`verifier: ${dropped.size} blast-находок снято — символа нет в файле или он только импортирован при прежней сигнатуре`);
     }
     let unreadable = 0;
     for (const f of allFindings) {
@@ -240,7 +247,7 @@ async function runVerifierStage(allFindings, {
     }
     if (blastFiles.size) {
       log(`verifier: файлов вызывающего кода вне PR прочитано ${outside.size} из ${blastFiles.size}${unreadable ? `, ${unreadable} blast-находок → minor (unverified)` : ''}`);
-      obs.logEvent('verifier_blast_callers', { files: blastFiles.size, read: outside.size, unreadable, noUsage, importOnlyDropped: dropped.size });
+      obs.logEvent('verifier_blast_callers', { files: blastFiles.size, read: outside.size, unreadable, noUsage, nothingToCheckDropped: dropped.size });
     }
   }
   // Сбой судит только strict-режим verifier'а: при REVIEW_VERIFIER_STRICT=0 находка без

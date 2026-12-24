@@ -9,13 +9,18 @@
 //! объявления верхнего уровня, и у символа сравнивается текст без комментариев и пробелов.
 //!
 //! Разбор намеренно приблизительный, без грамматики языка, поэтому правило одно: не уверены —
-//! символ остаётся (`Change::Unknown`). Снимает только совпадение объявлений.
+//! символ остаётся (`Change::Unknown`). Снимает только совпадение объявлений. Текст пишет автор PR,
+//! и спрятать правку от сравнения не должно быть возможно — см. `lex`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 use regex::Regex;
+
+mod lex;
+
+use lex::{is_word, lex, Lang};
 
 use crate::diff::{is_code_path, parse_diff_git_path, parse_diff_new_path, parse_hunk_start};
 
@@ -166,120 +171,51 @@ fn versions(h: &FileHunks, entry: Option<&str>) -> Option<(String, String)> {
 // Объявления верхнего уровня
 // ---------------------------------------------------------------------------
 
-/// Выход лексера: текст без комментариев (число строк прежнее) и признак «строка начинается
-/// внутри многострочной строки или комментария» — `export` в её колонке 0 не объявление.
-struct Stripped {
-    text: String,
-    inside: Vec<bool>,
-}
-
-impl Stripped {
-    fn push(&mut self, ch: char, multiline: bool) {
-        self.text.push(ch);
-        if ch == '\n' {
-            self.inside.push(multiline);
-        }
-    }
-}
-
-fn strip_comments(text: &str, py: bool) -> Stripped {
-    let c: Vec<char> = text.chars().collect();
-    let mut out = Stripped { text: String::with_capacity(text.len()), inside: vec![false] };
-    let mut i = 0;
-    while i < c.len() {
-        let ch = c[i];
-        let next = c.get(i + 1).copied();
-        if ch == '\\' {
-            out.push(ch, false);
-            if let Some(n) = next {
-                out.push(n, false);
-            }
-            i += 2;
-            continue;
-        }
-        // `https://` в тексте JSX — не комментарий
-        let line_comment = if py { ch == '#' } else { ch == '/' && next == Some('/') && (i == 0 || c[i - 1] != ':') };
-        if line_comment {
-            while i < c.len() && c[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if !py && ch == '/' && next == Some('*') {
-            i += 2;
-            while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                if c[i] == '\n' {
-                    out.push('\n', true);
-                }
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if matches!(ch, '\'' | '"') || (!py && ch == '`') {
-            i = copy_string(&c, i, py, &mut out);
-            continue;
-        }
-        out.push(ch, false);
-        i += 1;
-    }
-    out
-}
-
-/// Копирует строковый литерал, начинающийся в `c[i]`; возвращает позицию за ним. Незакрытая
-/// однострочная кавычка (апостроф в тексте JSX) кончается вместе со строкой.
-fn copy_string(c: &[char], start: usize, py: bool, out: &mut Stripped) -> usize {
-    let q = c[start];
-    let closes = |i: usize, len: usize| (0..len).all(|k| c.get(i + k) == Some(&q));
-    let len = if py && closes(start, 3) { 3 } else { 1 };
-    let multiline = len == 3 || q == '`';
-    (0..len).for_each(|_| out.push(q, false));
-    let mut i = start + len;
-    while i < c.len() {
-        if c[i] == '\n' && !multiline {
-            break;
-        }
-        if closes(i, len) {
-            (0..len).for_each(|_| out.push(q, false));
-            return i + len;
-        }
-        out.push(c[i], multiline);
-        if c[i] == '\\' && i + 1 < c.len() {
-            i += 1;
-            out.push(c[i], multiline);
-        }
-        i += 1;
-    }
-    i
-}
-
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
-}
-
-/// Пробелы остаются только между двумя словами; висячая запятая перед закрывающей скобкой
-/// убирается. В Python отступ — часть смысла, строки остаются как есть.
-fn normalize(text: &str, py: bool) -> String {
-    if py {
-        return text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+/// Убирает разницу в пробелах, которая не меняет смысла. Сохраняется всё, что смысл несёт:
+/// пробел между словами и между `+`/`-`, перевод строки после `return` (подстановка `;`) и у
+/// `++`/`--`; в файлах с JSX — сам факт пробела или переноса; в Python — отступы.
+fn normalize(text: &str, lang: Lang) -> String {
+    if lang == Lang::Py {
+        return text.split('\n').map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     }
     let mut out = String::with_capacity(text.len());
-    let mut space = false;
-    for ch in text.chars() {
+    let mut gap = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         if ch.is_whitespace() {
-            space = true;
+            gap.push(ch);
             continue;
         }
-        if space && is_word(ch) && out.chars().next_back().is_some_and(is_word) {
-            out.push(' ');
+        if !gap.is_empty() && !out.is_empty() {
+            out.push_str(separator(&out, ch, chars.peek().copied(), gap.contains('\n'), lang));
         }
-        space = false;
-        if matches!(ch, ')' | ']' | '}') && out.ends_with(',') {
-            out.pop();
+        gap.clear();
+        if lang == Lang::Ts && matches!(ch, ')' | ']' | '}') && out.ends_with(',') {
+            // `[,]` и `[a,,]` — дырки массива, а не висячая запятая
+            if !matches!(out[..out.len() - 1].chars().next_back(), None | Some('(' | '[' | '{' | ',')) {
+                out.pop();
+            }
         }
         out.push(ch);
     }
     out
+}
+
+fn separator(out: &str, ch: char, next: Option<char>, newline: bool, lang: Lang) -> &'static str {
+    let prev = out.chars().next_back().unwrap_or(' ');
+    let last_word = out.rsplit(|c| !is_word(c)).next().unwrap_or("");
+    let step = |a: char, b: Option<char>| matches!(a, '+' | '-') && b == Some(a);
+    let restricted = matches!(last_word, "return" | "throw" | "break" | "continue" | "yield")
+        || step(ch, next)
+        || out.ends_with("++")
+        || out.ends_with("--");
+    match (newline, lang) {
+        (true, Lang::Jsx) => "\n",
+        (false, Lang::Jsx) => " ",
+        (true, _) if restricted => "\n",
+        _ if (is_word(prev) && is_word(ch)) || (matches!(ch, '+' | '-') && matches!(prev, '+' | '-')) => " ",
+        _ => "",
+    }
 }
 
 #[derive(Default)]
@@ -288,13 +224,16 @@ struct Decl {
     exported: bool,
     /// `export { a, b as c }` / `export { a } from './x'`: имя → запись списка + источник.
     clause: Vec<(String, String)>,
+    /// Связывания `import`: имя → запись + источник. Сменился источник — сменилось и поведение
+    /// того, кто имя использует.
+    imports: Vec<(String, String)>,
     text: String,
 }
 
-fn starts_decl(line: &str, py: bool) -> bool {
+fn starts_decl(line: &str, lang: Lang) -> bool {
     static JS: OnceLock<Regex> = OnceLock::new();
     static PY: OnceLock<Regex> = OnceLock::new();
-    let re = if py {
+    let re = if lang == Lang::Py {
         PY.get_or_init(|| {
             Regex::new(r"^(?:@|(?:async\s+)?def\s|class\s|import\s|from\s|[A-Za-z_][A-Za-z0-9_]*\s*(?::[^=]*)?=[^=])").unwrap()
         })
@@ -306,35 +245,96 @@ fn starts_decl(line: &str, py: bool) -> bool {
     re.is_match(line)
 }
 
-/// Режет текст на объявления: новое начинается в колонке 0 с ключевого слова. Прочие строки
-/// колонки 0 (закрывающие скобки, вызовы) остаются у предыдущего — шире точного, зато символ
-/// от этого только чаще считается изменённым. Декоратор принадлежит следующему объявлению.
-fn declarations(text: &str, py: bool) -> Vec<Decl> {
-    let stripped = strip_comments(text, py);
+/// Режет текст на объявления: новое начинается в колонке 0 вне скобок с ключевого слова. Прочие
+/// строки остаются у предыдущего — шире точного, зато символ от этого только чаще считается
+/// изменённым. Декоратор принадлежит следующему объявлению.
+///
+/// Второе значение — инструкции верхнего уровня (`f.timeout = 5`, `Object.assign(f, …)`): они
+/// меняют названные в них символы, где бы ни стояли.
+fn declarations(text: &str, lang: Lang) -> Option<(Vec<Decl>, Vec<String>)> {
+    let lexed = lex(text, lang)?;
     let mut chunks: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut statements: Vec<Vec<&str>> = Vec::new();
+    let mut in_statement = false;
     let mut decorated = false;
-    for (line, inside) in stripped.text.split('\n').zip(&stripped.inside) {
-        if !inside && starts_decl(line, py) {
+    for (line, &top) in lexed.text.split('\n').zip(&lexed.top) {
+        if top && starts_decl(line, lang) {
             if !decorated {
                 chunks.push(Vec::new());
             }
             decorated = line.starts_with('@');
+            in_statement = false;
+        } else if top && line.trim_start().starts_with(|c| is_word(c) || c == '(' || c == '[') {
+            statements.push(Vec::new());
+            in_statement = true;
         }
-        chunks.last_mut().expect("есть первый кусок").push(line);
+        if in_statement {
+            statements.last_mut()?.push(line);
+        }
+        chunks.last_mut()?.push(line);
     }
-    chunks.iter().map(|c| parse_decl(&c.join("\n"), py)).collect()
+    let mut statements: Vec<String> = statements.iter().map(|s| normalize(&s.join("\n"), lang)).collect();
+    let mut decls = Vec::new();
+    for chunk in &chunks {
+        let d = parse_decl(&chunk.join("\n"), lang);
+        if d.names.is_empty() && d.clause.is_empty() && d.imports.is_empty() {
+            // `export default f`, `export * from`, неразобранное объявление
+            statements.push(d.text);
+        } else {
+            decls.push(d);
+        }
+    }
+    Some((decls, statements))
 }
 
-fn parse_decl(raw: &str, py: bool) -> Decl {
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c| !is_word(c)).filter(|w| !w.is_empty())
+}
+
+/// `a as b` → (`a`, `b`); `a` → (`a`, `a`). Модификатор `type` не в счёт.
+fn binding(item: &str) -> Option<(&str, &str)> {
+    let mut w: Vec<&str> = words(item).collect();
+    if w.len() > 1 && w[0] == "type" && w[1] != "as" {
+        w.remove(0);
+    }
+    Some((w.first()?, w.last()?))
+}
+
+fn imports(raw: &str, lang: Lang) -> Vec<(String, String)> {
+    let text = normalize(raw, lang);
+    let (list, source) = if lang == Lang::Py {
+        match raw.strip_prefix("from").and_then(|r| r.split_once(" import")) {
+            Some((source, list)) => (list, source.trim()),
+            None => (raw.trim_start_matches("import"), ""),
+        }
+    } else {
+        let Some((list, source)) = raw.trim_start_matches("import").rsplit_once("from") else {
+            return Vec::new();
+        };
+        (list, source.trim().trim_end_matches(';'))
+    };
+    // за импортом в том же куске бывают инструкции — тогда сравнивается кусок целиком
+    let whole = source.contains('\n') || (lang == Lang::Py && raw.trim_end().contains('\n') && !raw.contains('('));
+    list.split([',', '{', '}', '(', ')'])
+        .filter_map(|item| {
+            let (_, local) = binding(item)?;
+            let entry = if whole { text.clone() } else { format!("{} {source}", words(item).collect::<Vec<_>>().join(" ")) };
+            Some((local.to_string(), entry))
+        })
+        .collect()
+}
+
+fn parse_decl(raw: &str, lang: Lang) -> Decl {
     static NAME: OnceLock<Regex> = OnceLock::new();
     static VARS: OnceLock<Regex> = OnceLock::new();
     static CLAUSE: OnceLock<Regex> = OnceLock::new();
     static PY_NAME: OnceLock<Regex> = OnceLock::new();
-    let mut d = Decl { text: normalize(raw, py), ..Decl::default() };
-    if raw.starts_with("import") || (py && raw.starts_with("from")) {
+    let mut d = Decl { text: normalize(raw, lang), ..Decl::default() };
+    if raw.starts_with("import") || (lang == Lang::Py && raw.starts_with("from")) {
+        d.imports = imports(raw, lang);
         return d;
     }
-    if py {
+    if lang == Lang::Py {
         let re = PY_NAME.get_or_init(|| {
             Regex::new(r"(?m)^(?:(?:async\s+)?def\s+|class\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[(:=]").unwrap()
         });
@@ -348,10 +348,12 @@ fn parse_decl(raw: &str, py: bool) -> Decl {
     if let Some(m) = clause.captures(raw) {
         let from = m.get(2).map_or("", |g| g.as_str());
         for item in m[1].split(',') {
-            let item = normalize(item, false);
-            let local = item.strip_prefix("type ").unwrap_or(&item).split(' ').next().unwrap_or("");
-            if !local.is_empty() {
-                d.clause.push((local.to_string(), format!("{item} {from}")));
+            let Some((local, alias)) = binding(item) else { continue };
+            let entry = format!("{} {from}", words(item).collect::<Vec<_>>().join(" "));
+            d.clause.push((local.to_string(), entry.clone()));
+            // снаружи символ известен под этим именем
+            if alias != local {
+                d.clause.push((alias.to_string(), entry));
             }
         }
         return d;
@@ -362,7 +364,7 @@ fn parse_decl(raw: &str, py: bool) -> Decl {
     });
     if let Some(m) = vars.captures(raw) {
         d.exported = m.get(1).is_some();
-        d.names = m[2].split(|c| !is_word(c)).filter(|w| !w.is_empty()).map(str::to_string).collect();
+        d.names = words(&m[2]).map(str::to_string).collect();
     } else if let Some(m) = name.captures(raw) {
         d.exported = m.get(1).is_some();
         d.names.push(m[2].to_string());
@@ -374,6 +376,9 @@ struct Module {
     /// Имя → объявление (перегрузки и пара «тип + значение» — подряд).
     exports: BTreeMap<String, String>,
     private: BTreeMap<String, String>,
+    statements: Vec<String>,
+    /// Экспорт, который по имени не увидеть: `export *`, `module.exports`, `exports.x`.
+    opaque: bool,
 }
 
 impl Module {
@@ -389,15 +394,20 @@ impl Module {
     }
 }
 
-fn module(text: &str, py: bool) -> Module {
-    let mut m = Module { exports: BTreeMap::new(), private: BTreeMap::new() };
-    let decls = declarations(text, py);
+fn module(text: &str, lang: Lang) -> Option<Module> {
+    static OPAQUE: OnceLock<Regex> = OnceLock::new();
+    let opaque = OPAQUE.get_or_init(|| Regex::new(r"export\s*\*|(?-u:\b)exports(?-u:\b)|__all__|import\s*\*").unwrap());
+    let (decls, statements) = declarations(text, lang)?;
+    let mut m = Module { exports: BTreeMap::new(), private: BTreeMap::new(), statements, opaque: opaque.is_match(text) };
     for d in &decls {
         let into = if d.exported { &mut m.exports } else { &mut m.private };
         for n in &d.names {
             let e = into.entry(n.clone()).or_default();
             e.push_str(&d.text);
             e.push('\n');
+        }
+        for (n, item) in &d.imports {
+            m.private.entry(n.clone()).or_default().push_str(&format!("import {item}\n"));
         }
     }
     for (local, item) in decls.iter().flat_map(|d| &d.clause) {
@@ -407,7 +417,7 @@ fn module(text: &str, py: bool) -> Module {
         e.push_str(&body);
         e.push_str(&format!("export {item}\n"));
     }
-    m
+    Some(m)
 }
 
 /// Имена файла, объявление которых PR изменил, и всё, что на них опирается: `hasCapability` с
@@ -416,6 +426,9 @@ fn changed_names(old: &Module, new: &Module) -> HashSet<String> {
     let (was, now) = (old.all(), new.all());
     let mut changed: HashSet<String> =
         was.keys().chain(now.keys()).filter(|n| was.get(*n) != now.get(*n)).map(|n| n.to_string()).collect();
+    for (here, there) in [(&old.statements, &new.statements), (&new.statements, &old.statements)] {
+        changed.extend(here.iter().filter(|s| !there.contains(s)).flat_map(|s| words(s)).map(str::to_string));
+    }
     loop {
         let before = changed.len();
         for (&n, t) in &now {
@@ -430,12 +443,12 @@ fn changed_names(old: &Module, new: &Module) -> HashSet<String> {
 }
 
 fn mentions(text: &str, names: &HashSet<String>) -> bool {
-    !names.is_empty() && text.split(|c| !is_word(c)).any(|w| names.contains(w))
+    !names.is_empty() && words(text).any(|w| names.contains(w))
 }
 
 /// Сигнатура функции из нормализованного объявления; `None` — не функция (тип, класс, значение):
 /// там любое изменение считается изменением контракта.
-fn signature(decl: &str, py: bool) -> Option<&str> {
+fn signature(decl: &str, lang: Lang) -> Option<&str> {
     static HEAD: OnceLock<Regex> = OnceLock::new();
     let re = HEAD.get_or_init(|| {
         Regex::new(r"^(?:@[^\n]*\n)*(?:export )?(?:default )?(?:async )?(?:(?:def|function)[ *]*[\w$]*|(?:const|let|var) [\w$]+(?::[^=]*)?=(?:async ?)?(?:function[ *]*[\w$]*)?)(?:<[^(]*>)?\(").unwrap()
@@ -458,7 +471,7 @@ fn signature(decl: &str, py: bool) -> Option<&str> {
         let brace_of_type = matches!(prev, b':' | b'|' | b'&' | b'<' | b',' | b'(');
         match ch {
             b'=' if depth == 0 && b.get(i + 1) == Some(&b'>') => return Some(&decl[..i]),
-            b':' if py && depth == 0 => return Some(&decl[..i]),
+            b':' if lang == Lang::Py && depth == 0 => return Some(&decl[..i]),
             b'{' if depth == 0 && !brace_of_type => return Some(&decl[..i]),
             b'(' | b'[' | b'{' | b'<' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
@@ -470,20 +483,20 @@ fn signature(decl: &str, py: bool) -> Option<&str> {
     None
 }
 
-fn compare(old: &Module, new: &Module, changed: &HashSet<String>, name: &str, py: bool) -> Option<Change> {
+fn compare(old: &Module, new: &Module, changed: &HashSet<String>, name: &str, lang: Lang) -> Option<Change> {
     let (a, b) = match (old.exports.get(name), new.exports.get(name)) {
         (None, None) => return None,
         (Some(a), Some(b)) => (a, b),
-        // было в файле без `export` — могло уходить наружу иначе (`module.exports`)
-        (None, Some(_)) if !old.private.contains_key(name) => return Some(Change::Added),
+        // файл мог отдавать это имя и раньше, не называя его
+        (None, Some(_)) if !old.opaque => return Some(Change::Added),
         _ => return Some(Change::Signature),
     };
     if !changed.contains(name) {
         return Some(Change::Unchanged);
     }
     // само имя символа стоит в его же объявлении — в сигнатуре ищем остальные
-    let others = |s: &str| s.split(|c| !is_word(c)).any(|w| w != name && changed.contains(w));
-    Some(match (signature(a, py), signature(b, py)) {
+    let others = |s: &str| words(s).any(|w| w != name && changed.contains(w));
+    Some(match (signature(a, lang), signature(b, lang)) {
         (Some(x), Some(y)) if x == y && !others(y) => Change::Body,
         _ => Change::Signature,
     })
@@ -498,24 +511,27 @@ pub fn classify_symbols(
 ) -> IndexMap<String, Change> {
     let mut modules = Vec::new();
     let mut unparsed: HashSet<&str> = HashSet::new();
+    let mut before: HashSet<String> = HashSet::new();
     for (path, h) in &file_hunks(diff) {
         if !is_code_path(path) {
             continue;
         }
-        let py = path.ends_with(".py") || path.ends_with(".pyi");
+        let lang = Lang::of(path);
         let entry = content_map.and_then(|m| m.get(path)).map(String::as_str);
-        if let Some((old, new)) = versions(h, entry) {
-            let (old, new) = (module(&old, py), module(&new, py));
+        let parsed = versions(h, entry).and_then(|(old, new)| Some((module(&old, lang)?, module(&new, lang)?, old)));
+        if let Some((old, new, old_text)) = parsed {
             let changed = changed_names(&old, &new);
-            modules.push((old, new, changed, py));
+            before.extend(words(&old_text).map(str::to_string));
+            modules.push((old, new, changed, lang));
         } else {
-            let lines = h.hunks.iter().flat_map(|(_, l)| l.iter());
-            unparsed.extend(lines.flat_map(|l| l.split(|c| !is_word(c))));
+            unparsed.extend(h.hunks.iter().flat_map(|(_, l)| l.iter()).flat_map(|l| words(l)));
         }
     }
     let classify = |s: &String| {
-        let found = modules.iter().filter_map(|(o, n, ch, py)| compare(o, n, ch, s, *py)).max();
+        let found = modules.iter().filter_map(|(o, n, ch, lang)| compare(o, n, ch, s, *lang)).max();
         match found {
+            // Имя уже встречалось до PR в его файлах: экспорт не новый, а выставлен иначе.
+            Some(Change::Added) if before.contains(s) => Change::Signature,
             // Имя есть и в файле, который не разобрать: «не менялся» уже не доказано.
             Some(c) if c == Change::Signature || !unparsed.contains(s.as_str()) => c,
             _ => Change::Unknown,
@@ -657,5 +673,83 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
         let map = IndexMap::from([("a.ts".to_string(), new.to_string())]);
         let r = classify_symbols(diff, Some(&map), &["a".into(), "b".into()]);
         assert_eq!((r["a"], r["b"]), (Change::Body, Change::Unchanged));
+    }
+
+    // --- попытки спрятать правку от сравнения ---
+
+    /// `body` с `@` на месте правки: до — `1`, после — `2`.
+    fn hidden(path: &str, body: &str) -> Change {
+        change_in(path, &body.replace('@', "1"), &body.replace('@', "2"), "f")
+    }
+
+    #[test]
+    fn comment_markers_inside_literals_do_not_hide_code() {
+        for body in [
+            // регулярки с `/*`, `//` и кавычкой
+            "export function f(s) {\n  const r = /[/*]/;\n  g(@);\n  return /[*/]/;\n}\n",
+            "export function f(s) {\n  return s.split(/[//]/, @);\n}\n",
+            "export function f(s) {\n  if (s) /[/*]/.test(s); g(@); /* x */\n}\n",
+            "export function f(s) {\n  if (s) /`/.test(s);\n  g(`a //`, @);\n}\n",
+            // вложенный шаблон
+            "export function f(s) {\n  return `${s ? `//` : ''}` + g(@);\n}\n",
+            "export function f(s) {\n  return `${s ? `a` : `//${g(@)}`}`;\n}\n",
+            // незакрытый комментарий
+            "export function f(s) {\n  return g(@);\n}\n/* хвост\n",
+        ] {
+            assert_ne!(hidden("a.ts", body), Change::Unchanged, "{body}");
+        }
+        for body in [
+            // текст JSX — не комментарий
+            "export function F() {}\nexport function f() {\n  return <p>a /* {g(@)} */ b</p>;\n}\n",
+            "export function f() {\n  return (\n    <p>\n      {x}\n      // {g(@)}\n    </p>\n  );\n}\n",
+            "export function f() {\n  return <p>don't {g(@)}</p>;\n}\n",
+        ] {
+            assert_ne!(hidden("a.tsx", body), Change::Unchanged, "{body}");
+        }
+        assert_ne!(hidden("a.py", "def f(d):\n    return f\"{d[\"#\"]}\" + g(@)\n"), Change::Unchanged);
+        let deep = format!("export const f = () => {}1{};\n", "`${".repeat(5000), "}`".repeat(5000));
+        assert_eq!(change(&deep, &deep.replace('1', "2"), "f"), Change::Unknown, "глубина ограничена");
+    }
+
+    #[test]
+    fn meaningful_whitespace_and_commas_are_compared() {
+        for (old, new) in [
+            ("return 'a b';", "return 'ab';"),
+            ("return 'a,)';", "return 'a)';"),
+            ("return `a\n  b`;", "return `a b`;"),
+            ("return a;", "return\na;"),
+            ("a\n++b;", "a++\nb;"),
+            ("return a++ + b;", "return a + ++b;"),
+            ("return [,];", "return [];"),
+        ] {
+            let wrap = |b: &str| format!("export function f(a, b) {{\n  {b}\n}}\n");
+            assert_eq!(change(&wrap(old), &wrap(new), "f"), Change::Body, "{old} → {new}");
+        }
+    }
+
+    #[test]
+    fn code_outside_declaration_counts() {
+        // тело без отступов: `const` в скобках не начинает новое объявление
+        assert_eq!(hidden("a.ts", "export function f() {\nconst x = @;\nreturn x;\n}\n"), Change::Body);
+        // присваивание свойству символа вдали от объявления
+        assert_ne!(hidden("a.ts", "export function f() {}\nexport const b = 1;\nf.limit = @;\n"), Change::Unchanged);
+        assert_ne!(hidden("a.ts", "export function f() {}\nconst b = 1;\nObject.assign(f, {\n  limit: @,\n});\n"), Change::Unchanged);
+        // тот же помощник из другого модуля
+        assert_eq!(hidden("a.ts", "import { g } from './g@';\nexport function f() {\n  return g();\n}\n"), Change::Body);
+        let old = "import { g } from './g';\nexport function f() {\n  return g();\n}\n";
+        assert_eq!(change(old, &old.replace("{ g }", "{ g, h }"), "f"), Change::Unchanged);
+    }
+
+    #[test]
+    fn export_known_before_under_other_form_is_not_added() {
+        for old in [
+            "function g() {}\nexport { g as f };\n",
+            "export * from './f';\n",
+            "module.exports = require('./f');\n",
+            "const all = { f: 1 };\nexport default all;\n",
+        ] {
+            assert_eq!(change(old, "export function f() {}\n", "f"), Change::Signature, "{old}");
+        }
+        assert_eq!(change("export const a = 1;\n", "export const a = 1;\nexport function f() {}\n", "f"), Change::Added);
     }
 }
