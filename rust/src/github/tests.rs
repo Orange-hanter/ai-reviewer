@@ -418,10 +418,8 @@ fn сетевой_обрыв_ретрай_затем_успех() {
 
 #[test]
 fn connection_refused_это_networky_ошибка() {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_api = format!("http://{}", probe.local_addr().unwrap());
-    drop(probe);
-    let err = gh_raw(&base_req(&dead_api, "/x")).unwrap_err();
+    // Порт 1 вне эфемерного диапазона — его не займёт fake_server параллельного теста.
+    let err = gh_raw(&base_req("http://127.0.0.1:1", "/x")).unwrap_err();
     assert!(err.networky);
     assert_eq!(err.status, None);
 }

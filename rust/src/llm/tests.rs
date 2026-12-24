@@ -512,10 +512,9 @@ fn chat_network_error_ретрай_затем_успех() {
 
 #[test]
 fn chat_connection_refused_это_networky_ошибка() {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_url = format!("http://{}/chat/completions", probe.local_addr().unwrap());
-    drop(probe); // порт закрыт — connection refused
-    let err = chat(&base_req(&dead_url)).unwrap_err();
+    // Порт 1 вне эфемерного диапазона: `bind(…:0)` его не выдаст. Освобождённый эфемерный порт
+    // мог занять fake_server параллельного теста — и этот тест забирал чужой ответ.
+    let err = chat(&base_req("http://127.0.0.1:1/chat/completions")).unwrap_err();
     assert!(err.networky);
     assert_eq!(err.status, None);
 }
