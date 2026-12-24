@@ -404,7 +404,9 @@ fn module(text: &str, lang: Lang) -> Option<Module> {
     let (decls, statements) = declarations(text, lang)?;
     let mut m = Module { exports: BTreeMap::new(), private: BTreeMap::new(), statements, wildcards: Vec::new(), opaque: opaque.is_match(text) };
     if lang == Lang::Py {
-        let star = text.lines().filter(|l| l.contains("import") && l.contains('*'));
+        // `\\` в конце строки переносит инструкцию: `from .g \\⏎ import *`
+        let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
+        let star = joined.lines().filter(|l| l.contains("import") && l.contains('*'));
         m.wildcards = star.map(|l| l.trim().to_string()).collect();
     }
     for d in &decls {
@@ -822,6 +824,9 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             "export function f(s) {\n  s instanceof /}/;\nconst x = @;\n  s instanceof /{/;\n}\n",
             "export function f(s) {\n  s . return / 2; g('/*', @); g('*/') / 3;\n}\n",
             "export function f(s) {\n  this.#return / 2; g('/*', @); g('*/') / 3;\n}\n",
+            "export function f(s) {\n  g(...typeof /[/*]/, @); /* */\n}\n",
+            "export function f(s) {\n  g(... typeof /[/*]/, @); /* */\n}\n",
+            "export function f(s) {\n  1. in /[/*]/; g(@); /* */\n}\n",
             "export function f(s) {\n  s </}/;\nconst x = @;\n  s </{/;\n}\n",
             "export function f(s) {\n  s </b>}/;\nconst x = @;\n  s </b>{/;\n}\n",
             "export function f(s) {\n  if (s) />}/;\nconst x = @;\n  if (s) />{/;\n}\n",
@@ -840,6 +845,8 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             "def f(d):\n    return\"{\" + g(@) + \"}\"\n",
             "def f(d):\n    return d if\"{\" else g(@) # }\"\n",
             "from .g@ import *\n\ndef f():\n    return g()\n",
+            "from .g@ \\\n    import *\n\ndef f():\n    return g()\n",
+            "from .g@ import \\\n    *\n\ndef f():\n    return g()\n",
         ] {
             assert_ne!(hidden("a.py", body), Change::Unchanged, "{body}");
         }

@@ -90,7 +90,11 @@ fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option
             }
             let word: String = word.iter().rev().collect();
             let mut owner = before.skip_while(|ch| ch.is_whitespace());
-            match (word.as_str(), owner.next()) {
+            let owner = (owner.next(), owner.next());
+            match (word.as_str(), owner.0) {
+                // `...typeof /x/`, `1. in /x/` — точка не от обращения к свойству; простое имя после
+                // неё всё равно кончает выражение, а о ключевом слове судить не берёмся
+                (_, Some('.')) if owner.1.is_none_or(|ch| ch == '.' || ch.is_ascii_digit()) => None,
                 // `x.return`, `x . return`, `#return` — свойство, а не ключевое слово
                 (_, Some('.' | '#')) => Some(false),
                 // перед словом — оставленный комментарий или литерал
