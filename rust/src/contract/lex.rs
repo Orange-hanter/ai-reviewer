@@ -387,7 +387,8 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
                     out.text.push(' ');
                 }
             } else {
-                if !balanced(&c[i..end]) {
+                // Вне скобок по концу строки решается, кончилось ли объявление, а `// …` его скрыл бы.
+                if out.open.is_empty() || !balanced(&c[i..end]) {
                     return None;
                 }
                 out.literal(&c[i..end]);

@@ -60,6 +60,7 @@ impl Change {
 struct FileHunks<'a> {
     added: bool,
     deleted: bool,
+    renamed: bool,
     /// (первая строка RIGHT-стороны, строки хунка с префиксом)
     hunks: Vec<(u64, Vec<&'a str>)>,
 }
@@ -68,12 +69,12 @@ fn file_hunks(diff: &str) -> IndexMap<String, FileHunks<'_>> {
     let mut out: IndexMap<String, FileHunks> = IndexMap::new();
     let mut git_path: Option<String> = None;
     let mut cur: Option<String> = None;
-    let (mut added, mut deleted, mut in_hunk) = (false, false, false);
+    let (mut added, mut deleted, mut renamed, mut in_hunk) = (false, false, false, false);
     for raw in diff.split('\n') {
         if raw.starts_with("diff --git") {
             git_path = parse_diff_git_path(raw);
             cur = None;
-            (added, deleted, in_hunk) = (false, false, false);
+            (added, deleted, renamed, in_hunk) = (false, false, false, false);
             continue;
         }
         if !in_hunk {
@@ -81,12 +82,15 @@ fn file_hunks(diff: &str) -> IndexMap<String, FileHunks<'_>> {
                 added = true;
             } else if raw.starts_with("deleted file mode ") {
                 deleted = true;
+            } else if raw.starts_with("rename from ") {
+                renamed = true;
             } else if raw.starts_with("+++ ") {
                 cur = parse_diff_new_path(raw).or_else(|| if deleted { git_path.clone() } else { None });
                 if let Some(p) = &cur {
                     let e = out.entry(p.clone()).or_default();
                     e.added = added;
                     e.deleted = deleted;
+                    e.renamed = renamed;
                 }
                 continue;
             }
@@ -207,7 +211,7 @@ fn separator(out: &str, ch: char, next: Option<char>, newline: bool, lang: Lang)
     let step = |a: char, b: Option<char>| matches!(a, '+' | '-') && b == Some(a);
     // `return⏎x`, `async⏎x() {}`, `type⏎X`: между словами перевод строки может кончить инструкцию
     let restricted = matches!(last_word, "return" | "throw" | "break" | "continue" | "yield")
-        || (is_word(prev) && is_word(ch))
+        || (is_word(prev) && (is_word(ch) || matches!(ch, '*' | '#' | '[' | '@' | '\\' | '\u{E000}'..='\u{E07F}')))
         || step(ch, next)
         || out.ends_with("++")
         || out.ends_with("--");
@@ -253,6 +257,29 @@ fn starts_decl(line: &str, lang: Lang) -> bool {
 ///
 /// Второе значение — инструкции верхнего уровня (`f.timeout = 5`, `Object.assign(f, …)`): они
 /// меняют названные в них символы, где бы ни стояли.
+/// Код обрывается посреди выражения: `export const f =`, `a ||`, `typeof`. Ключевое слово
+/// объявления на следующей строке тогда — его продолжение (`function g() {…}`).
+fn unfinished(chunk: &[&str]) -> bool {
+    let Some(line) = chunk.iter().rev().map(|l| l.trim_end()).find(|l| !l.is_empty()) else {
+        return false;
+    };
+    if line.ends_with('>') && !line.ends_with("=>") {
+        // `type A = Array<B>` без точки с запятой; иначе это может быть сравнение
+        static ALIAS: OnceLock<Regex> = OnceLock::new();
+        let alias = ALIAS.get_or_init(|| Regex::new(r"^(?:export\s+)?(?:declare\s+)?type\s").unwrap());
+        return !chunk.iter().any(|l| alias.is_match(l));
+    }
+    let word = line.rsplit(|c| !is_word(c)).next().unwrap_or("");
+    line.ends_with(|c| "=,?:([{+-*/%&|^!~<>.".contains(c))
+        || matches!(
+            word,
+            "default" | "extends" | "implements" | "return" | "typeof" | "void" | "delete" | "throw" | "new" | "in" | "of"
+                | "instanceof" | "await" | "yield" | "as" | "is" | "satisfies" | "keyof" | "case" | "else" | "do" | "async"
+                | "export" | "import" | "from" | "let" | "const" | "var" | "function" | "class" | "type" | "interface"
+                | "enum" | "declare" | "abstract" | "namespace" | "readonly" | "infer" | "static"
+        )
+}
+
 fn declarations(text: &str, lang: Lang) -> Option<(Vec<Decl>, Vec<String>)> {
     let lexed = lex(text, lang)?;
     let mut chunks: Vec<Vec<&str>> = vec![Vec::new()];
@@ -261,6 +288,9 @@ fn declarations(text: &str, lang: Lang) -> Option<(Vec<Decl>, Vec<String>)> {
     let mut decorated = false;
     for (line, &top) in lexed.text.split('\n').zip(&lexed.top) {
         if top && starts_decl(line, lang) {
+            if lang != Lang::Py && chunks.last().is_some_and(|chunk| unfinished(chunk)) {
+                return None;
+            }
             if !decorated {
                 chunks.push(Vec::new());
             }
@@ -524,6 +554,7 @@ pub fn classify_symbols(
     let mut modules = Vec::new();
     let mut unparsed: HashSet<&str> = HashSet::new();
     let mut before: HashSet<String> = HashSet::new();
+    let mut moved: HashSet<String> = HashSet::new();
     for (path, h) in &file_hunks(diff) {
         if !is_code_path(path) {
             continue;
@@ -535,6 +566,9 @@ pub fn classify_symbols(
         if let Some((old, new, old_text)) = parsed {
             let changed = changed_names(&old, &new);
             before.extend(words(&old_text).map(str::to_string));
+            if h.renamed {
+                moved.extend(old.exports.keys().cloned());
+            }
             modules.push((old, new, changed, lang));
         } else {
             unparsed.extend(h.hunks.iter().flat_map(|(_, l)| l.iter()).flat_map(|l| words(l)));
@@ -543,6 +577,8 @@ pub fn classify_symbols(
     let classify = |s: &String| {
         let found = modules.iter().filter_map(|(o, n, ch, lang)| compare(o, n, ch, s, *lang)).max();
         match found {
+            // Файл переименован: путь импорта у его экспортов стал другим.
+            Some(_) if moved.contains(s) => Change::Signature,
             // Имя уже встречалось до PR в его файлах: экспорт не новый, а выставлен иначе.
             Some(Change::Added) if before.contains(s) => Change::Signature,
             // Имя есть и в файле, который не разобрать: «не менялся» уже не доказано.
@@ -901,9 +937,39 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
                 let body = |v: &str| format!("export function f(s) {{\n  {v};\n}}\n");
                 assert_ne!(change_in(path, &body(old), &body(new), "f"), Change::Unchanged, "{path}: {new}");
             }
-            let class = |v: &str| format!("export class A {{\n  async{v}g() {{}}\n}}\n");
-            assert_ne!(change_in(path, &class(" "), &class("\n  "), "A"), Change::Unchanged, "{path}");
+            for member in ["g", "*g", "#g", "[g]", "'g'"] {
+                let class = |v: &str| format!("export class A {{\n  async{v}{member}() {{}}\n}}\n");
+                assert_ne!(change_in(path, &class(" "), &class("\n  "), "A"), Change::Unchanged, "{path} {member}");
+            }
         }
+    }
+
+    #[test]
+    fn declaration_keyword_after_unfinished_line_is_not_a_boundary() {
+        for body in [
+            "export const f = /*\n*/function g() {\n  return h(@);\n};\n",
+            "export const f =\nfunction g() {\n  return h(@);\n};\n",
+            "export const f = a ||\nclass {\n  x = h(@);\n};\n",
+            "export const f = () =>\nfunction g() {\n  return h(@);\n};\n",
+            "export const f = typeof\nfunction g() {\n  return h(@);\n};\n",
+            "export const f = a / b + // c / d\nfunction g() {\n  return h(@);\n};\n",
+            "export const f = a >\nfunction g() {\n  return h(@);\n};\n",
+        ] {
+            for path in ["a.ts", "a.js"] {
+                assert_ne!(hidden(path, body), Change::Unchanged, "{path}: {body}");
+            }
+        }
+        let types = "export type F = Array<string>\nexport type G = 1\n";
+        assert_eq!(change_in("a.ts", types, &types.replace('1', "2"), "F"), Change::Unchanged);
+    }
+
+    #[test]
+    fn renamed_file_changes_import_path_of_its_exports() {
+        let diff = "diff --git a/old.ts b/new.ts\nsimilarity index 90%\nrename from old.ts\nrename to new.ts\n--- a/old.ts\n+++ b/new.ts\n@@ -1,2 +1,2 @@\n export function f() {}\n-const y = 1;\n+const y = 2;\n";
+        let map = IndexMap::from([("new.ts".to_string(), "### new.ts\n```\nexport function f() {}\nconst y = 2;\n```".to_string())]);
+        let kind = |d: &str| classify_symbols(d, Some(&map), &["f".to_string()])["f"];
+        assert_eq!(kind(diff), Change::Signature);
+        assert_eq!(kind(&diff.replace("rename from old.ts\nrename to new.ts\n", "").replace("old.ts", "new.ts")), Change::Unchanged);
     }
 
     #[test]
