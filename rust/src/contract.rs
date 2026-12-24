@@ -205,7 +205,9 @@ fn separator(out: &str, ch: char, next: Option<char>, newline: bool, lang: Lang)
     let prev = out.chars().next_back().unwrap_or(' ');
     let last_word = out.rsplit(|c| !is_word(c)).next().unwrap_or("");
     let step = |a: char, b: Option<char>| matches!(a, '+' | '-') && b == Some(a);
+    // `return⏎x`, `async⏎x() {}`, `type⏎X`: между словами перевод строки может кончить инструкцию
     let restricted = matches!(last_word, "return" | "throw" | "break" | "continue" | "yield")
+        || (is_word(prev) && is_word(ch))
         || step(ch, next)
         || out.ends_with("++")
         || out.ends_with("--");
@@ -881,12 +883,26 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
             "export function f(s) {\n  const a = <p title=\"\n}\n\">a</p>;\nconst x = g(@);\n  const b = <p title=\"\n{\n\">b</p>;\n}\n",
             "export function f(s) {\n  const a = <p title=\"\\\" id=\"}\">a</p>;\nconst x = g(@);\n  const b = <p>{s && <b>' </b>} '</p>;\n}\n",
             "export function f(s) {\n  const a = <p>// {`\n}\nconst x = 1;\n`}</p>;\nconst y = g(@);\n}\n",
+            "export function f(s) {\n  return `${<p>`;\n}\nconst x = @;\n`</p>}`;\n}\n",
+            "export function f(s) {\n  const a = `${<p>' {`'}`}</p>}`;\n}\nconst x = @;\n`;\n}\n",
             "export const f = () => (<p>)\nconst x = {g(@)} (\n</p>);\n",
             "export const f = () => <p>a;\nconst x = {g(@)};\n</p>;\n",
         ] {
             for path in ["a.tsx", "a.js"] {
                 assert_ne!(hidden(path, body), Change::Unchanged, "{path}: {body}");
             }
+        }
+    }
+
+    #[test]
+    fn line_break_in_block_comment_ends_statement() {
+        for path in ["a.ts", "a.js", "a.tsx"] {
+            for (old, new) in [("return /* */ g()", "return /*\n*/ g()"), ("return g()", "return /*\n*/ g()"), ("s /* */ ++\n  s", "s /*\n*/ ++\n  s")] {
+                let body = |v: &str| format!("export function f(s) {{\n  {v};\n}}\n");
+                assert_ne!(change_in(path, &body(old), &body(new), "f"), Change::Unchanged, "{path}: {new}");
+            }
+            let class = |v: &str| format!("export class A {{\n  async{v}g() {{}}\n}}\n");
+            assert_ne!(change_in(path, &class(" "), &class("\n  "), "A"), Change::Unchanged, "{path}");
         }
     }
 

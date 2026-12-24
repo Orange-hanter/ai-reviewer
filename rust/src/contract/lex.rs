@@ -181,7 +181,7 @@ fn jsx_tag_slash(c: &[char], i: usize) -> bool {
 }
 
 /// Конец шаблонной строки вместе со вложенными `${…}`; `None` — границу не определить.
-fn template_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
+fn template_end(c: &[char], start: usize, nesting: usize, lang: Lang) -> Option<usize> {
     if nesting > MAX_NESTING {
         return None;
     }
@@ -199,13 +199,15 @@ fn template_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
                         '{' => depth += 1,
                         '}' => depth -= 1,
                         '`' => {
-                            i = template_end(c, i, nesting + 1)?;
+                            i = template_end(c, i, nesting + 1, lang)?;
                             continue;
                         }
                         '\'' | '"' => {
                             i = string_end(c, i).ok()?;
                             continue;
                         }
+                        // тег внутри `${…}`: дальше возможен текст JSX, где кавычки ничего не значат
+                        '<' if lang == Lang::Jsx => return None,
                         '/' if matches!(c.get(i + 1), Some('/' | '*')) => return None,
                         '/' => match slash(c[expr..i].iter().rev().copied(), c, i)? {
                             Slash::Regex(end) => {
@@ -378,7 +380,12 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
                 return None;
             }
             if !in_text && !out.doubt {
-                out.text.push(' ');
+                // Перевод строки внутри `/* */` кончает инструкцию так же, как обычный.
+                if c[i..end].contains(&'\n') {
+                    out.code('\n')?;
+                } else {
+                    out.text.push(' ');
+                }
             } else {
                 if !balanced(&c[i..end]) {
                     return None;
@@ -395,7 +402,7 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
                 if out.doubt {
                     return None;
                 }
-                Some(template_end(&c, i, 0)?)
+                Some(template_end(&c, i, 0, lang)?)
             }
             '/' if lang != Lang::Py => {
                 if c.len() - i > MAX_SLASH_LINE && !c[i..i + MAX_SLASH_LINE].contains(&'\n') {
