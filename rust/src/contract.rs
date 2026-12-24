@@ -379,6 +379,8 @@ struct Module {
     exports: BTreeMap<String, String>,
     private: BTreeMap<String, String>,
     statements: Vec<String>,
+    /// `from x import *` Python: какие имена он приносит, не видно, менять он может любое.
+    wildcards: Vec<String>,
     /// Экспорт, который по имени не увидеть: `export *`, `module.exports`, `exports.x`.
     opaque: bool,
 }
@@ -400,7 +402,11 @@ fn module(text: &str, lang: Lang) -> Option<Module> {
     static OPAQUE: OnceLock<Regex> = OnceLock::new();
     let opaque = OPAQUE.get_or_init(|| Regex::new(r"export\s*\*|(?-u:\b)exports(?-u:\b)|__all__|import\s*\*").unwrap());
     let (decls, statements) = declarations(text, lang)?;
-    let mut m = Module { exports: BTreeMap::new(), private: BTreeMap::new(), statements, opaque: opaque.is_match(text) };
+    let mut m = Module { exports: BTreeMap::new(), private: BTreeMap::new(), statements, wildcards: Vec::new(), opaque: opaque.is_match(text) };
+    if lang == Lang::Py {
+        let star = text.lines().filter(|l| l.contains("import") && l.contains('*'));
+        m.wildcards = star.map(|l| l.trim().to_string()).collect();
+    }
     for d in &decls {
         let into = if d.exported { &mut m.exports } else { &mut m.private };
         for n in &d.names {
@@ -520,7 +526,8 @@ pub fn classify_symbols(
         }
         let lang = Lang::of(path);
         let entry = content_map.and_then(|m| m.get(path)).map(String::as_str);
-        let parsed = versions(h, entry).and_then(|(old, new)| Some((module(&old, lang)?, module(&new, lang)?, old)));
+        let parsed = versions(h, entry).and_then(|(old, new)| Some((module(&old, lang)?, module(&new, lang)?, old)))
+            .filter(|(old, new, _)| old.wildcards == new.wildcards);
         if let Some((old, new, old_text)) = parsed {
             let changed = changed_names(&old, &new);
             before.extend(words(&old_text).map(str::to_string));
@@ -804,6 +811,37 @@ diff --git a/b.ts b/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/b.ts\n@@ -0
         for import in ["from .g@ import g\n", "from . import g@ as g\n", "import g@ as g\n", "from .g import (\n    g@ as g,\n)\n"] {
             let body = format!("{import}\ndef f():\n    return g()\n");
             assert_eq!(hidden("a.py", &body), Change::Body, "{import}");
+        }
+    }
+
+    #[test]
+    fn reserved_words_and_jsx_slashes_do_not_hide_code() {
+        // деление и регулярка различаются словом перед `/`; скобка в регулярке не сбивает глубину
+        for body in [
+            "export function f(s) {\n  if (s) /}/.test(s);\nconst x = @;\n  if (s) /{/.test(s);\n}\n",
+            "export function f(s) {\n  s instanceof /}/;\nconst x = @;\n  s instanceof /{/;\n}\n",
+            "export function f(s) {\n  s . return / 2; g('/*', @); g('*/') / 3;\n}\n",
+            "export function f(s) {\n  this.#return / 2; g('/*', @); g('*/') / 3;\n}\n",
+            "export function f(s) {\n  s </}/;\nconst x = @;\n  s </{/;\n}\n",
+            "export function f(s) {\n  s </b>}/;\nconst x = @;\n  s </b>{/;\n}\n",
+            "export function f(s) {\n  if (s) />}/;\nconst x = @;\n  if (s) />{/;\n}\n",
+        ] {
+            for path in ["a.ts", "a.js", "a.tsx"] {
+                assert_ne!(hidden(path, body), Change::Unchanged, "{path}: {body}");
+            }
+        }
+        let page = "export function f() {\n  return <p><b>{x}</b><br /></p>;\n}\n";
+        assert_eq!(change_in("a.tsx", page, &format!("{page}export const y = 1;\n"), "f"), Change::Unchanged);
+    }
+
+    #[test]
+    fn python_prefixes_and_star_imports() {
+        for body in [
+            "def f(d):\n    return\"{\" + g(@) + \"}\"\n",
+            "def f(d):\n    return d if\"{\" else g(@) # }\"\n",
+            "from .g@ import *\n\ndef f():\n    return g()\n",
+        ] {
+            assert_ne!(hidden("a.py", body), Change::Unchanged, "{body}");
         }
     }
 }

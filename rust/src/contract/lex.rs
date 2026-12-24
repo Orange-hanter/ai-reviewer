@@ -89,10 +89,25 @@ fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option
                 word.push(w);
             }
             let word: String = word.iter().rev().collect();
-            match word.as_str() {
-                _ if before.peek() == Some(&'.') => Some(false),
-                "return" | "typeof" | "case" | "delete" | "void" | "throw" | "else" => Some(true),
-                "in" | "of" | "do" | "yield" | "await" => None,
+            let mut owner = before.skip_while(|ch| ch.is_whitespace());
+            match (word.as_str(), owner.next()) {
+                // `x.return`, `x . return`, `#return` — свойство, а не ключевое слово
+                (_, Some('.' | '#')) => Some(false),
+                // перед словом — оставленный комментарий или литерал
+                (_, Some('\u{E000}'..='\u{E07F}')) => None,
+                (
+                    "return" | "typeof" | "case" | "delete" | "void" | "throw" | "else" | "default" | "extends"
+                    | "instanceof" | "new" | "in",
+                    _,
+                ) => Some(true),
+                // зарезервированы, но выражение могут и заканчивать, и нет
+                (
+                    "do" | "of" | "yield" | "await" | "async" | "if" | "while" | "for" | "with" | "function" | "class"
+                    | "const" | "let" | "var" | "import" | "export" | "from" | "as" | "is" | "satisfies" | "keyof"
+                    | "get" | "set" | "static" | "switch" | "try" | "finally" | "catch" | "break" | "continue"
+                    | "debugger" | "enum" | "interface" | "type" | "infer" | "readonly" | "unique" | "asserts",
+                    _,
+                ) => None,
                 _ => Some(false),
             }
         }
@@ -133,6 +148,19 @@ fn slash(before: impl Iterator<Item = char>, c: &[char], start: usize) -> Option
         return None;
     }
     Some(Slash::Unsure)
+}
+
+/// `/` из `</p>` или `<br />`. То же начало бывает у регулярки (`a </b>}/`), поэтому кусок до
+/// следующего `/` в строке не должен содержать ни непарных скобок, ни кавычек.
+fn jsx_tag_slash(c: &[char], i: usize) -> bool {
+    if !(c.get(i + 1) == Some(&'>') || (i > 0 && c[i - 1] == '<')) {
+        return false;
+    }
+    let rest = c[i + 1..].split(|&ch| ch == '\n').next().unwrap_or(&[]);
+    match rest.iter().position(|&ch| ch == '/') {
+        Some(end) => balanced(&rest[..end]) && !rest[..end].iter().any(|ch| "'\"`\\".contains(*ch)),
+        None => true,
+    }
 }
 
 /// Конец шаблонной строки вместе со вложенными `${…}`; `None` — границу не определить.
@@ -189,7 +217,14 @@ fn py_string_end(c: &[char], start: usize, nesting: usize) -> Option<usize> {
     }
     let q = c[start];
     let from = c[..start].iter().rposition(|&p| !is_word(p)).map_or(0, |k| k + 1);
-    let fields = c[from..start].iter().any(|p| matches!(p, 'f' | 'F' | 't' | 'T'));
+    let prefix: String = c[from..start].iter().collect::<String>().to_lowercase();
+    let fields = match prefix.as_str() {
+        "f" | "t" | "fr" | "rf" | "tr" | "rt" => true,
+        // слово вплотную к кавычке — `return"x"`, `in"x"`
+        "" | "r" | "b" | "u" | "br" | "rb" | "return" | "in" | "not" | "and" | "or" | "is" | "if" | "else" | "yield"
+        | "await" | "case" | "import" | "print" | "assert" | "raise" | "del" | "for" | "while" | "lambda" => false,
+        _ => return None,
+    };
     let len = if c.get(start + 1) == Some(&q) && c.get(start + 2) == Some(&q) { 3 } else { 1 };
     let mut i = start + len;
     loop {
@@ -324,11 +359,16 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
                     None
                 }
             },
-            // `</p>` и `<br />` — не деление и не регулярка; остальное проверит `balanced`
-            '/' if lang == Lang::Jsx => match slash(out.text.chars().rev(), &c, i) {
-                Some(Slash::Regex(end)) => Some(end),
-                _ => None,
-            },
+            '/' if lang == Lang::Jsx => {
+                if jsx_tag_slash(&c, i) {
+                    None
+                } else {
+                    match slash(out.text.chars().rev(), &c, i)? {
+                        Slash::Regex(end) => Some(end),
+                        _ => None,
+                    }
+                }
+            }
             _ => None,
         };
         if let Some(end) = end {

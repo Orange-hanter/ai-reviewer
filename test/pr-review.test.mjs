@@ -2356,7 +2356,7 @@ test('findCallLines: вызов с аргументами типа; symbolMentio
     for (const body of bodies) assert.equal(symbolMention(entry(body), 'foo'), want, body);
   }
   assert.equal(symbolMention('не запись', 'foo'), 'used', 'не разобрали — не снимаем');
-  for (const text of ['export default function foo() {}', 'export default memo(foo);', 'export { foo as bar };', 'module.exports = foo;']) {
+  for (const text of ['export default function foo() {}', 'function foo() {}\nexport default memo(foo);', 'export { foo as bar };', 'function foo() {}\nmodule.exports = foo;', 'const foo = 1;\nexport const bar = wrap(foo); // x', 'type foo = 1;\nexport type Bar = foo;']) {
     assert.equal(exportedUnderOtherName(text, 'foo'), true, text);
   }
   for (const text of ['function foo() {}\nexport default {\n  foo,\n};', 'function foo() {}\nexport const bar = foo;', 'function foo() {}\nmodule.exports = {\n  foo };']) {

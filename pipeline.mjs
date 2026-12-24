@@ -208,7 +208,9 @@ async function runVerifierStage(allFindings, {
     // имени в файле нет вовсе (ребро графа — на модуль, а не на символ), либо сигнатура прежняя и
     // имя стоит только в импорте. Файл вне PR, так что подогнать его текст автор PR не может.
     const dropped = new Set();
-    const modules = [...extractFileDiffSections(annotated).values(), ...contentMap.values()];
+    // Заголовки секций и хунков — не код: путь `foo.ts` не упоминание `foo`.
+    const code = (section) => section.replace(/^(?:diff --git |index |--- |\+\+\+ |@@ ).*$/gm, '');
+    const modules = [...[...extractFileDiffSections(annotated).values()].map(code), ...[...contentMap.values()].map((e) => e.replace(/^### .*\n/, ''))];
     const nothingToCheck = (f) => {
       const mention = symbolMention(outside.get(f.file), f.blastSymbol);
       if (mention === 'import') return f.blastChange === 'body';
