@@ -175,12 +175,14 @@ fn imports(src: &Source, python: bool) -> HashMap<String, Import> {
             stmt.push_str(src.uncommented(i).trim());
             i += 1;
         }
+        let mut required = false;
         let (clause, spec) = if python {
             let Some(m) = re(&PY, r"^from\s+([.\w]+)\s+import\s+\(?([^)#]*)").captures(&stmt) else { continue };
             (m[2].to_string(), m[1].to_string())
         } else if let Some(m) = re(&JS, r#"^import\s+(?:type\s+)?(.*?)\s*from\s*['"]([^'"]+)['"]"#).captures(&stmt) {
             (m[1].to_string(), m[2].to_string())
         } else if let Some(m) = re(&REQUIRE, r#"^(?:const|let|var)\s+(.+?)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)"#).captures(&stmt) {
+            required = true;
             (m[1].replace(':', " as "), m[2].to_string())
         } else {
             continue;
@@ -193,7 +195,7 @@ fn imports(src: &Source, python: bool) -> HashMap<String, Import> {
         for part in head.split(',').map(str::trim) {
             match part.strip_prefix('*') {
                 Some(ns) => add(ns.trim().trim_start_matches("as").trim(), "*", &spec),
-                None => add(part, if stmt.contains("require(") { "*" } else { "default" }, &spec),
+                None => add(part, if required { "*" } else { "default" }, &spec),
             }
         }
         for part in list.split(',') {
@@ -236,7 +238,9 @@ fn module_paths(importer: &str, spec: &str, known: &HashSet<&str>) -> Vec<Vec<St
             return Vec::new();
         }
         for _ in 1..dots {
-            dir.pop();
+            if dir.pop().is_none() {
+                return Vec::new();
+            }
         }
         // без точек модуль лежит рядом с файлом либо от корня репозитория
         let near = dir.iter().copied().chain([rest.as_str()]).collect::<Vec<_>>().join("/");
@@ -841,6 +845,19 @@ mod tests {
         let src = "import { x } from '../../../etc/x';\nx();\n";
         let inp = input(vec![candidate("src/a.ts", 2, "x")], &[("src/a.ts", src)]);
         assert!(callee_context(&inp).needs.is_empty());
+        let src = "from ..guard import check\ncheck()\n";
+        let inp = input(vec![candidate("hook.py", 2, "x")], &[("hook.py", src)]);
+        assert_eq!(callee_context(&inp).needs, Vec::<String>::new(), "выше корня модулей нет");
+    }
+
+    #[test]
+    fn default_import_kind_ignores_specifier_text() {
+        let src = "import guard from './require(x)/guard.js';\nguard();\n";
+        let mut inp = input(
+            vec![candidate("src/a.ts", 2, "x")],
+            &[("src/a.ts", src), ("src/require(x)/guard.js", "export default function guard() {\n  check();\n}\n")],
+        );
+        assert!(run(&mut inp).text.contains("check();"));
     }
 
     #[test]
