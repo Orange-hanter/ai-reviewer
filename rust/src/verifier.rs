@@ -186,7 +186,7 @@ pub fn apply_verifier_verdicts(
     // verdictMap: candidateIndex → verdict; последний побеждает, только
     // целочисленные индексы (Number.isInteger в JS).
     let mut verdict_map: std::collections::HashMap<usize, &Value> = std::collections::HashMap::new();
-    let mut moved: Vec<(usize, &Value)> = Vec::new();
+    let mut moved: std::collections::HashMap<usize, &Value> = std::collections::HashMap::new();
     let (mut realigned, mut misplaced) = (0, 0);
     for v in verdicts {
         let Some(idx) = v.get("candidateIndex").and_then(Value::as_i64) else { continue };
@@ -198,7 +198,12 @@ pub fn apply_verifier_verdicts(
             Anchor::Keep => {
                 verdict_map.insert(idx as usize, v);
             }
-            Anchor::Move(to) => moved.push((to, v)),
+            // Среди перенесённых к одному кандидату тоже побеждает последний (BLV-016).
+            Anchor::Move(to) => {
+                if moved.insert(to, v).is_some() {
+                    misplaced += 1;
+                }
+            }
             Anchor::Lost => misplaced += 1,
         }
     }
@@ -456,6 +461,22 @@ mod tests {
         assert_eq!(out.stats["misplaced"], 1);
         assert_eq!(out.mutations.len(), 1);
         assert_eq!(out.mutations[0].set["verifierReason"], "свой");
+    }
+
+    #[test]
+    fn last_of_the_verdicts_moved_to_one_candidate_wins() {
+        // BLV-016: то же правило, что у вердиктов под своим номером.
+        let all = at_candidates();
+        let verdicts = vec![
+            json!({"candidateIndex": 0, "at": "discount.ts:164", "decision": "rejected", "reason": "первый"}),
+            json!({"candidateIndex": 1, "at": "discount.ts:164", "decision": "verified", "reason": "последний"}),
+        ];
+        let out = apply_verifier_verdicts(&all, &[0, 1, 2], &verdicts, false);
+        assert_eq!(out.kept.len(), 5);
+        assert_eq!(out.mutations.len(), 1);
+        assert_eq!(out.mutations[0].index, 2);
+        assert_eq!(out.mutations[0].set["verifierReason"], "последний");
+        assert_eq!((&out.stats["realigned"], &out.stats["misplaced"]), (&json!(1), &json!(1)));
     }
 
     #[test]
