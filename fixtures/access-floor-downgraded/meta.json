@@ -1,0 +1,13 @@
+{
+  "id": "access-floor-downgraded",
+  "description": "RFC 26: поднятую находку verifier понизил → не блок",
+  "gate": {
+    "consensusMin": 1
+  },
+  "requiresRust": true,
+  "expected": {
+    "shouldBlock": false,
+    "blockerCount": 0,
+    "findingCount": 2
+  }
+}

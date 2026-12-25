@@ -10,7 +10,7 @@ import { createGraphifyClient, blastUnavailableReason } from './lib/graphify.mjs
 import { createGithubClient } from './lib/github.mjs';
 import { withIcons } from './lib/icons.mjs';
 import { createReviewEngine } from './lib/engine.mjs';
-import { resolveBlockers, createFindingsFormatter, filterFalsePositiveFindings, filterStalePriorFindings, attachFingerprints } from './lib/findings.mjs';
+import { resolveBlockers, raiseAccessFindings, createFindingsFormatter, filterFalsePositiveFindings, filterStalePriorFindings, attachFingerprints } from './lib/findings.mjs';
 import { buildRepoPathIndex, listRepoFiles } from './lib/absent-path.mjs';
 import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
@@ -1265,6 +1265,21 @@ export function createReviewPipeline(cfg, deps = {}) {
             log(`refutation R5: ${formatRefutationLog(refutationStats)}`);
             obs.logEvent('refutation', refutationStats);
             logFindingsStage(obs, 'after_refutation', currentFindings);
+          }
+
+          // RFC 26: после refutation, иначе strict-правило вернуло бы minor; до отбора verifier'а.
+          // Без verifier'а подъёма нет: блокирует такую находку только его подтверждение.
+          if (ok.length && gate.accessFloor && verifier.enabled) {
+            const raised = raiseAccessFindings(currentFindings, { requireQuote: gate.requireQuote, blockOn: gate.blockOn });
+            if (raised.length) {
+              log(`обход входа и открытый доступ: поднято до major — ${raised.length}`);
+              obs.logEvent('severity_raised', {
+                count: raised.length,
+                findings: raised.map(({ finding: f, rule, from }) => ({
+                  file: f.file, line: f.line, title: String(f.title || '').slice(0, 200), rule, from,
+                })),
+              });
+            }
           }
 
           const verifierStage = ok.length
