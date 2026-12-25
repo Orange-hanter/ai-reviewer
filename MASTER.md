@@ -142,7 +142,7 @@ graph TD
 
 ### Индекс RFC
 - **Описание:** таблица решений 01–13.
-- **Ссылка:** `📁 proposals/README.md | 🗃️ doc:proposals_README_md | 🔑 sha:f582068cb7c8`
+- **Ссылка:** `📁 proposals/README.md | 🗃️ doc:proposals_README_md | 🔑 sha:1d17a67d8a2f`
 - **Статус:** `🟢 VERIFIED`
 
 ### Changelog
