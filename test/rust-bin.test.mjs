@@ -4,11 +4,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultRustBin, execRustBin, rustBinDirs } from '../lib/rust-bin.mjs';
+import { defaultRustBin, execRustBin, newerRustSource, rustBinDirs } from '../lib/rust-bin.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -34,6 +35,45 @@ test('rust-bin: ни одна обёртка не держит путь к би�
       .filter((l) => !/^\s*(\*|\/\/)/.test(l)).join('\n');
     assert.ok(!/rust\/target\/(debug|release)\//.test(code), `lib/${f} ищет бинарь мимо defaultRustBin`);
   }
+});
+
+/** Каталог с бинарями и `.d` от cargo; mtime исходника и бинарей задан явно, в секундах. */
+function builtBins({ sourceAt, builtAt, names = ['router'], depInfo = true }) {
+  const dir = mkdtempSync(join(tmpdir(), 'rust built-')); // пробел в пути cargo экранирует в `.d`
+  const source = join(dir, 'router.rs');
+  writeFileSync(source, '');
+  utimesSync(source, sourceAt, sourceAt);
+  for (const name of names) {
+    const bin = join(dir, name);
+    writeFileSync(bin, '');
+    utimesSync(bin, builtAt, builtAt);
+    const esc = (p) => p.replaceAll(' ', '\\ ');
+    if (depInfo) writeFileSync(`${bin}.d`, `${esc(bin)}: ${esc(join(dir, 'gone.rs'))} ${esc(source)}\n`);
+  }
+  return { dir, source, bin: join(dir, names[0]) };
+}
+
+test('newerRustSource: исходник новее бинаря — назван; свежая сборка и архив релиза — null', () => {
+  const stale = builtBins({ sourceAt: 2000, builtAt: 1000 });
+  assert.equal(newerRustSource(stale.bin), stale.source);
+  assert.equal(newerRustSource(builtBins({ sourceAt: 1000, builtAt: 2000 }).bin), null);
+  assert.equal(newerRustSource(builtBins({ sourceAt: 2000, builtAt: 1000, depInfo: false }).bin), null, 'нет .d');
+});
+
+test('defaultRustBin: об устаревших бинарях — одно предупреждение за процесс, путь прежний', () => {
+  const run = (dir) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    const { defaultRustBin } = await import(${JSON.stringify(new URL('../lib/rust-bin.mjs', import.meta.url).href)});
+    console.log(defaultRustBin('router')); console.log(defaultRustBin('findings'));
+  `], { encoding: 'utf8', env: { ...process.env, AI_REVIEWER_RUST_BIN_DIR: dir } });
+  const names = ['router', 'findings'];
+
+  const stale = builtBins({ sourceAt: 2000, builtAt: 1000, names });
+  const out = run(stale.dir);
+  assert.equal(out.stdout, `${join(stale.dir, 'router')}\n${join(stale.dir, 'findings')}\n`);
+  assert.equal(out.stderr.match(/старее исходника/g)?.length, 1, out.stderr);
+  assert.match(out.stderr, /router\.rs.*cargo build --manifest-path/);
+
+  assert.equal(run(builtBins({ sourceAt: 1000, builtAt: 2000, names }).dir).stderr, '');
 });
 
 /** Бинарь-заглушка: sh-скрипт, считающий свои запуски в файле. */
