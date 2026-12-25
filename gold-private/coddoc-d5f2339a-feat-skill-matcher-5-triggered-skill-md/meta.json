@@ -1,0 +1,27 @@
+{
+  "id": "coddoc-d5f2339a-feat-skill-matcher-5-triggered-skill-md",
+  "type": "tp",
+  "description": "«feat: skill matcher + 5 triggered SKILL.md catalog (PCA-002 / PCA-004)» — текст задачи нормализуется, ключевые слова — нет: слово с пунктуацией не совпадёт никогда",
+  "source": {
+    "local": "coddoc",
+    "branch": "origin/main",
+    "sha": "d5f2339acbcc2830f01d892141ada7931f0db33f",
+    "base": "fdabcae00a22d0fa4bd99ab1ad28eae7beac2ae8",
+    "ref": null,
+    "evidence": [
+      "бывший clean: дефект нашло ревью, подтверждён чтением кода (GLD-001)",
+      "на origin/main код тот же: 45 из 227 ключей недостижимы — cod-doc DEBT-078"
+    ]
+  },
+  "expect": {
+    "mustFindLocations": [
+      {
+        "file": "cod_doc/agent/skill_matcher.py",
+        "lines": [
+          128,
+          132
+        ]
+      }
+    ]
+  }
+}

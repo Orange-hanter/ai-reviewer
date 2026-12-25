@@ -374,7 +374,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `counts`, `total` | Число находок по severity и всего |
 | `findings`, `blockers` | Находки, формат ниже |
 | `reasoning` | Выдержки рассуждений advisors |
-| `verifier`, `refutation` | Статистика Pass B и refutation; `verifier.bySource` — вердикты отдельно по `blast-radius` и `llm` (RFC 21), `refutation.skippedBlast` — blast-находки, которые refutation пропустил |
+| `verifier`, `refutation` | Статистика Pass B и refutation; `verifier.bySource` — вердикты отдельно по `blast-radius` и `llm` (RFC 21), `verifier.realigned` и `verifier.misplaced` — вердикты, чей номер не сошёлся с названным местом кандидата: перенесены к нему и отброшены (BLV-015, только при сдвиге, только с Rust-бинарём `verifier`); `refutation.skippedBlast` — blast-находки, которые refutation пропустил |
 | `blast` | `{symbols_total, symbols_resolved, affected_nonempty, graph_status, skip_reason, affected_files, confidence, cross_community}` |
 | `swarm` | Контракт для оркестратора — [swarm.md](swarm.md) |
 | `prescan` | `{findings, scanned, skipped, byTool, error}` |

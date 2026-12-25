@@ -535,6 +535,24 @@ test('pipeline: verifier — вердикт второго батча ложит
   assert.ok(!md.includes('баг 13'), '13-я отклонена своим вердиктом');
 });
 
+// BLV-015, Orakul #1186: модель пропустила кандидата и дальше считала на единицу меньше.
+test('pipeline: verifier — вердикт со сбитым номером уходит к находке, чьё место он назвал', {
+  skip: existsSync(defaultRustBin('verifier')) ? false : 'нужен Rust-бинарь verifier (rust-owned)',
+}, async () => {
+  const reviews = [{ model: 'm1', summary: 's', verdict: 'changes_requested', findings: thirteenCriticals().slice(0, 4) }];
+  const verifyFindings = async () => [
+    { candidateIndex: 0, at: 'foo.ts:1', decision: 'rejected', reason: 'нет бага' },
+    { candidateIndex: 1, at: 'foo.ts:3', decision: 'rejected', reason: 'нет бага' },
+    { candidateIndex: 2, at: 'foo.ts:4', decision: 'verified', reason: 'баг есть' },
+  ];
+  const { code, calls } = await runPipeline({ diff: CODE_DIFF, reviews, verifyFindings, env: { REVIEW_VERIFIER: '1' } });
+  assert.equal(code, 1);
+  const md = calls.upsertSticky[0];
+  assert.ok(md.includes('🔴1 🟠0 🟡1'), 'подтверждена одна, пропущенная — minor');
+  assert.ok(md.includes('баг 4') && md.includes('баг 2'));
+  assert.ok(!md.includes('баг 3') && !md.includes('баг 1'), 'отклонённые сняты');
+});
+
 test('pipeline: verifier strict — сверх капа × батчей (REVIEW_VERIFIER_BATCHES=1) 13-я понижается до minor', async () => {
   const reviews = [{ model: 'm1', summary: 's', verdict: 'changes_requested', findings: thirteenCriticals() }];
   const { code, calls } = await runPipeline({
