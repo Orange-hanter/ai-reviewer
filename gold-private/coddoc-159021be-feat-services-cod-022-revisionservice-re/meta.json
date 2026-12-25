@@ -1,0 +1,42 @@
+{
+  "id": "coddoc-159021be-feat-services-cod-022-revisionservice-re",
+  "type": "tp",
+  "description": "«feat(services): COD-022 — RevisionService.revert dispatch + plan staleness» — откат возвращает исходную ревизию, не сбрасывает completed_at и теряет текст секции вне хунка",
+  "source": {
+    "local": "coddoc",
+    "branch": "origin/main",
+    "sha": "159021bea12a4249b7eca838721f6e1ce338abe6",
+    "base": "426b33abbdd91b97913833e1a00a0048ed5c8982",
+    "ref": null,
+    "evidence": [
+      "бывший clean: дефект нашло ревью, подтверждён чтением кода (GLD-001)",
+      "текст секции исправлен в aec70c2c (#367)",
+      "остальное на origin/main то же — cod-doc DEBT-076, DEBT-077"
+    ]
+  },
+  "expect": {
+    "mustFindLocations": [
+      {
+        "file": "cod_doc/services/revision_service.py",
+        "lines": [
+          176,
+          176
+        ]
+      },
+      {
+        "file": "cod_doc/services/revision_service.py",
+        "lines": [
+          204,
+          210
+        ]
+      },
+      {
+        "file": "cod_doc/services/revision_service.py",
+        "lines": [
+          229,
+          247
+        ]
+      }
+    ]
+  }
+}

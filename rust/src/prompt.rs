@@ -938,14 +938,16 @@ fence:
   "verdicts": [
     {
       "candidateIndex": 0,
+      "at": "src/orders.ts:42",
       "decision": "verified" | "rejected" | "downgrade",
       "reason": "1–2 sentences naming the line or fact that decided it",
       "severity": "minor"
     }
   ]
 }
-One verdict per candidate index. severity only when decision is downgrade. Write reason in plain,
-concise English.
+One verdict per candidate index. at repeats the file and line of that candidate exactly as listed under
+Candidates to verify: it shows which candidate the verdict is about when the numbering slips.
+severity only when decision is downgrade. Write reason in plain, concise English.
 </output_format>"#;
 
 /// H7: что решает вердикт verifier'а. Кандидаты к нему — severity из blockOn (lib/verifier.mjs).

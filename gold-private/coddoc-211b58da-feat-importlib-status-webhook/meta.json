@@ -1,0 +1,34 @@
+{
+  "id": "coddoc-211b58da-feat-importlib-status-webhook",
+  "type": "tp",
+  "description": "«feat: шаблоны через importlib, логи, status, webhook, интеграционные тесты» — webhook без секрета принимается без подписи и запускает агента",
+  "source": {
+    "local": "coddoc",
+    "branch": "origin/main",
+    "sha": "211b58da32693680c99ef6b695adf8dea9155f75",
+    "base": "99963254d79d4cdeadd1d877af7f77646a16a6d5",
+    "ref": null,
+    "evidence": [
+      "бывший clean: дефект нашло ревью, подтверждён чтением кода (GLD-001)",
+      "на origin/main код тот же (cod_doc/api/webhooks.py) — cod-doc DEBT-075"
+    ]
+  },
+  "expect": {
+    "mustFindLocations": [
+      {
+        "file": "cod_doc/api/server.py",
+        "lines": [
+          229,
+          232
+        ]
+      },
+      {
+        "file": "cod_doc/api/server.py",
+        "lines": [
+          296,
+          299
+        ]
+      }
+    ]
+  }
+}
