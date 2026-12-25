@@ -552,6 +552,9 @@ const AGGREGATOR_DO_NOT_REPORT: &str = r#"<do_not_report>
 - A symbol, import or constant as "undefined" or "not imported" only because its declaration is not
   in the shown fragment: large files are split into chunks, and the declaration most likely lives in
   another one.
+- An import as broken only because the imported file changed its extension at the same path (.jsx
+  became .tsx): build configuration that is not shown decides whether the old specifier resolves. A
+  module that was deleted, or moved to another path, is a different case: report it.
 - Claims that code is a syntax error or violates language, shell, ESM or regex semantics (word
   splitting, hoisting, import order, how an escape sequence is read). You cannot run an interpreter
   here, and such claims are wrong disproportionately often; if you still suspect one, check the
@@ -929,6 +932,9 @@ secret comparison is a defect on its own.
 Code that is not shown matters only for claims about that code: a claim that something is missing,
 undefined, never called or handled nowhere is not proven while the relevant code may sit behind a
 «… (lines N–M not shown)» marker or in another part of the PR.
+A file that only changed its extension at the same path does not prove that its importers break:
+build configuration that is not shown decides whether the old specifier resolves. Reject such a
+candidate. A module that was deleted, or moved to another path, is judged as usual.
 </decision>"#;
 
 const VERIFIER_OUTPUT: &str = r#"<output_format>
@@ -1345,6 +1351,16 @@ mod tests {
         let r = build_changed_files_section(&[json!("e2e/a.spec.ts")], &json!({}), &c);
         assert!(r.is_err());
         assert!(r.unwrap_err().to_string().contains(E2ESPEC_UNSUPPORTED));
+    }
+
+    /// GLD-003: ложный блок на `.jsx → .tsx` — импорт разрешал резолвер из vite.config.js.
+    #[test]
+    fn changed_extension_is_not_a_broken_import_for_jury_and_verifier() {
+        let c = ctx();
+        for s in [aggregator_system(&c, false, false), verifier_system(&c, false, false)] {
+            assert!(s.contains("changed its extension at the same path"));
+            assert!(s.contains("A module that was deleted, or moved to another path") || s.contains("A\n  module that was deleted, or moved to another path"));
+        }
     }
 
     #[test]
