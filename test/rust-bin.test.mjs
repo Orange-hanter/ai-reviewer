@@ -9,7 +9,7 @@ import { mkdtempSync, writeFileSync, readFileSync, readdirSync, utimesSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultRustBin, execRustBin, newerRustSource, rustBinDirs } from '../lib/rust-bin.mjs';
+import { defaultRustBin, execRustBin, newerRustSource, rustBinDirs, rustModule } from '../lib/rust-bin.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -106,6 +106,26 @@ test('execRustBin: exit ≠ 0 не повторяется, stderr доходит
   const { bin, count } = stubBin('echo \'{"error":"boom"}\' >&2; exit 2');
   assert.throws(() => execRustBin(bin, '{}'), (e) => e.status === 2 && /boom/.test(e.stderr) && !e.rustTimeout);
   assert.equal(count(), 1);
+});
+
+test('rustModule: ответ бинаря, его ошибка — текстом, FORCE_JS и отсутствие бинаря — null', () => {
+  const env = (value) => { process.env.AI_REVIEWER_STUB_MODULE_BIN = value; };
+  const call = rustModule('stub_module');
+  try {
+    assert.equal(call('op', {}), null, 'бинаря нет — обёртка берёт JS-копию');
+    env(stubBin('cat').bin);
+    assert.deepEqual(call('op', { a: 1 }), { op: 'op', a: 1 });
+    process.env.AI_REVIEWER_STUB_MODULE_FORCE_JS = '1';
+    assert.equal(call('op', {}), null);
+    delete process.env.AI_REVIEWER_STUB_MODULE_FORCE_JS;
+    env(stubBin('echo \'{"error":"нет \\"facts\\""}\' >&2; exit 2').bin);
+    assert.throws(() => call('op', {}), { message: 'нет "facts"' });
+    env(stubBin('echo panicked >&2; exit 101').bin);
+    assert.throws(() => call('op', {}), (e) => e.status === 101, 'не доменная ошибка — как есть');
+  } finally {
+    delete process.env.AI_REVIEWER_STUB_MODULE_BIN;
+    delete process.env.AI_REVIEWER_STUB_MODULE_FORCE_JS;
+  }
 });
 
 test('rust-bin: таймаут обёртки не уходит молча на JS-копию (actionability, sensitiveSource)', async () => {
