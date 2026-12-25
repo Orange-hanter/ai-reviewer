@@ -4,12 +4,12 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-12-11
+last_updated: 2026-12-25
 ---
 
 # 🧭 Project Navigator: ai-reviewer
 
-> 📊 Meta: `{"version": "0.8.5", "last_updated": "2026-12-24", "context_depth": "L0", "repo": "/Users/dakh/Git/_my/ai-reviewer"}`
+> 📊 Meta: `{"version": "0.8.5", "last_updated": "2026-12-25", "context_depth": "L0", "repo": "/Users/dakh/Git/_my/ai-reviewer"}`
 
 > L0 для агента. Истина по гейту — architecture. Журнал разработки — `docs/dev/journal.md`. RFC — `proposals/`.
 
@@ -47,134 +47,134 @@ graph TD
 
 ### Как вести лог
 - **Описание:** куда писать journal / execution-log / CHANGELOG / RFC; sync в cod-doc.
-- **Ссылка:** `📁 docs/dev/README.md | 🗃️ doc:docs_dev_README_md | 🔑 sha:8fbfd2b08b90`
+- **Ссылка:** `📁 docs/dev/README.md | 🗃️ doc:docs_dev_README_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Журнал разработки
 - **Описание:** живой лог решений и прогонов; сессионные execution-log рядом.
-- **Ссылка:** `📁 docs/dev/journal.md | 🗃️ doc:docs_dev_journal_md | 🔑 sha:d87d3f97bc69`
+- **Ссылка:** `📁 docs/dev/journal.md | 🗃️ doc:docs_dev_journal_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Сессия 2026-09-10 (RFC 08/09)
 - **Описание:** execution-log реализации MCP и Cursor Plugin.
-- **Ссылка:** `📁 docs/dev/log/2026-09-10-rfc-08-09-mcp-plugin.md | 🗃️ doc:docs_dev_log_2026-09-10-rfc-08-09-mcp-plugin_md | 🔑 sha:b170bd76399b`
+- **Ссылка:** `📁 docs/dev/log/2026-09-10-rfc-08-09-mcp-plugin.md | 🗃️ doc:docs_dev_log_2026-09-10-rfc-08-09-mcp-plugin_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Архитектура гейта
 - **Описание:** поток router → prescan → MoA → verifier → FP → гейт.
-- **Ссылка:** `📁 docs/architecture.md | 🗃️ doc:docs_architecture_md | 🔑 sha:296d109e292a`
+- **Ссылка:** `📁 docs/architecture.md | 🗃️ doc:docs_architecture_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Конфигурация
 - **Описание:** env, CLI, sidecar MCP, `REVIEW_MCP_EXTRA`, `uncommitted`.
-- **Ссылка:** `📁 docs/configuration.md | 🗃️ doc:docs_configuration_md | 🔑 sha:10927290d8d5`
+- **Ссылка:** `📁 docs/configuration.md | 🗃️ doc:docs_configuration_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 08 — MCP полного прогона
 - **Описание:** `review_run` / `review_findings`, pinned dry-run.
-- **Ссылка:** `📁 proposals/08-review-mcp.md | 🗃️ doc:proposals_08-review-mcp_md | 🔑 sha:5ff94aaa65b6`
+- **Ссылка:** `📁 proposals/08-review-mcp.md | 🗃️ doc:proposals_08-review-mcp_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 09 — Cursor Plugin
 - **Описание:** дешёвые стадии, sidecar, git-пин, `cursor-plugin/`.
-- **Ссылка:** `📁 proposals/09-cursor-plugin-mcp.md | 🗃️ doc:proposals_09-cursor-plugin-mcp_md | 🔑 sha:9965d2d623d6`
+- **Ссылка:** `📁 proposals/09-cursor-plugin-mcp.md | 🗃️ doc:proposals_09-cursor-plugin-mcp_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 10 — Холодный старт MCP
 - **Описание:** матрица P/W, `.engine-root`, handshake без пайплайна, не Authenticate.
-- **Ссылка:** `📁 proposals/10-mcp-cold-start.md | 🗃️ doc:proposals_10-mcp-cold-start_md | 🔑 sha:93c65c03cee8`
+- **Ссылка:** `📁 proposals/10-mcp-cold-start.md | 🗃️ doc:proposals_10-mcp-cold-start_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 11 — HTTP MCP и OAuth (черновик)
 - **Описание:** третий контур hosted/Cloud Agents; не лечение Authenticate на stdio.
-- **Ссылка:** `📁 proposals/11-http-mcp-oauth.md | 🗃️ doc:proposals_11-http-mcp-oauth_md | 🔑 sha:2f4f89c9a793`
+- **Ссылка:** `📁 proposals/11-http-mcp-oauth.md | 🗃️ doc:proposals_11-http-mcp-oauth_md`
 - **Статус:** `⚪ DRAFT`
 
 ### RFC 12 — Долгий MoA в IDE
 - **Описание:** `wait`/`jobId` против таймаута tools/call; spawn без cwd окна; один канал на потребителя.
-- **Ссылка:** `📁 proposals/12-mcp-long-run.md | 🗃️ doc:proposals_12-mcp-long-run_md | 🔑 sha:91f4cd250536`
+- **Ссылка:** `📁 proposals/12-mcp-long-run.md | 🗃️ doc:proposals_12-mcp-long-run_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 13 — Судья гейта
 - **Описание:** стадия-судья поверх `resolveBlockers`; коридор из двух рельсов; усталость вне цели, путь включения через `shadow`.
-- **Ссылка:** `📁 proposals/13-gate-judge.md | 🗃️ doc:proposals_13-gate-judge_md | 🔑 sha:22b84319ff6e`
+- **Ссылка:** `📁 proposals/13-gate-judge.md | 🗃️ doc:proposals_13-gate-judge_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 14 — Карточки символов
 - **Описание:** строка объявления того, что вызывает изменённый код, во входе модели; семейство FP 8 («символа нет» по графу); шаг 0 — замер до кода.
-- **Ссылка:** `📁 proposals/14-symbol-cards.md | 🗃️ doc:proposals_14-symbol-cards_md | 🔑 sha:77bd822e3e3f`
+- **Ссылка:** `📁 proposals/14-symbol-cards.md | 🗃️ doc:proposals_14-symbol-cards_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 15 — Наряды по косвенным признакам
 - **Описание:** детерминированный слой решает «куда смотреть», исполнитель получает адресную задачу; этап 0 (shadow-слой, офлайн-замер) реализован, гейт не тронут, этапы 1–3 на решении.
-- **Ссылка:** `📁 proposals/15-cue-driven-briefs.md | 🗃️ doc:proposals_15-cue-driven-briefs_md | 🔑 sha:b29bd1675fe7`
+- **Ссылка:** `📁 proposals/15-cue-driven-briefs.md | 🗃️ doc:proposals_15-cue-driven-briefs_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### RFC 20 — Rust — основная реализация
 - **Описание:** новые правки только в Rust, JS-копии deprecated до аудита; каскад ретраев и английские промпты в Rust, готовые бинари в релизе с проверкой provenance, `LLM_MODEL_SETTINGS`, запасной verifier, замеры моделей OpenRouter (§ 4–7).
-- **Ссылка:** `📁 proposals/20-rust-primary.md | 🗃️ doc:proposals_20-rust-primary_md | 🔑 sha:d6cb0e22c632`
+- **Ссылка:** `📁 proposals/20-rust-primary.md | 🗃️ doc:proposals_20-rust-primary_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Замер моделей OpenRouter
 - **Описание:** первичный пробник кандидатов при переходе с Ollama Cloud; выводы уточнены в RFC 20 § 4–7.
-- **Ссылка:** `📁 docs/probe-openrouter-2026-10-14.md | 🗃️ doc:docs_probe-openrouter-2026-10-14_md | 🔑 sha:0842484d1a34`
+- **Ссылка:** `📁 docs/probe-openrouter-2026-10-14.md | 🗃️ doc:docs_probe-openrouter-2026-10-14_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Аудит RFC 14
 - **Описание:** независимый разбор карточек символов после включения по умолчанию: находки со статусами, методология решений, вектор развития.
-- **Ссылка:** `📁 docs/dev/audit/2026-10-09-rfc-14-symbol-cards.md | 🗃️ doc:docs_dev_audit_2026-10-09-rfc-14-symbol-cards_md | 🔑 sha:e10049bd72ee`
+- **Ссылка:** `📁 docs/dev/audit/2026-10-09-rfc-14-symbol-cards.md | 🗃️ doc:docs_dev_audit_2026-10-09-rfc-14-symbol-cards_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Замер косвенных признаков
 - **Описание:** этап 0 RFC 15 без LLM: поднимаются ли размеченные дефектные строки в топ ранжирования спанов по форме изменения, лексикону и классу пути (`bin/pr-review-scout.mjs`, `gold-public/`).
-- **Ссылка:** `📁 docs/scent-measurement.md | 🗃️ doc:docs_scent-measurement_md | 🔑 sha:cbc2a73e7c94`
+- **Ссылка:** `📁 docs/scent-measurement.md | 🗃️ doc:docs_scent-measurement_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Cursor Plugin
 - **Описание:** local install, два MCP, skill, rule.
-- **Ссылка:** `📁 cursor-plugin/README.md | 🗃️ doc:cursor-plugin_README_md | 🔑 sha:2ff130c14ca9`
+- **Ссылка:** `📁 cursor-plugin/README.md | 🗃️ doc:cursor-plugin_README_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Structure-контур
 - **Описание:** facts/assessment; MCP `structure_context`; ничего не блокирует.
-- **Ссылка:** `📁 docs/structure.md | 🗃️ doc:docs_structure_md | 🔑 sha:851a4569ca1c`
+- **Ссылка:** `📁 docs/structure.md | 🗃️ doc:docs_structure_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Индекс RFC
-- **Описание:** таблица решений 01–13.
-- **Ссылка:** `📁 proposals/README.md | 🗃️ doc:proposals_README_md | 🔑 sha:ef399af08f46`
+- **Описание:** таблица всех решений.
+- **Ссылка:** `📁 proposals/README.md | 🗃️ doc:proposals_README_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Changelog
 - **Описание:** SemVer-релизы и Unreleased.
-- **Ссылка:** `📁 CHANGELOG.md | 🗃️ doc:CHANGELOG_md | 🔑 sha:3af2d0641585`
+- **Ссылка:** `📁 CHANGELOG.md | 🗃️ doc:CHANGELOG_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### README
 - **Описание:** точка входа потребителя: установка, CLI, подключение к CI.
-- **Ссылка:** `📁 README.md | 🗃️ doc:README_md | 🔑 sha:951ebbe8f3b5`
+- **Ссылка:** `📁 README.md | 🗃️ doc:README_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Индекс документации
 - **Описание:** все документы `docs/` и соседние README; сюда — всё, чего нет в этом реестре.
-- **Ссылка:** `📁 docs/README.md | 🗃️ doc:docs_README_md | 🔑 sha:d092a31cf63c`
+- **Ссылка:** `📁 docs/README.md | 🗃️ doc:docs_README_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Бэклог
 - **Описание:** открытые направления и долг слияний вне планов cod-doc.
-- **Ссылка:** `📁 docs/backlog.md | 🗃️ doc:docs_backlog_md | 🔑 sha:c7d18ce6f646`
+- **Ссылка:** `📁 docs/backlog.md | 🗃️ doc:docs_backlog_md`
 - **Статус:** `🟢 VERIFIED`
 
 ### Стандарт агента
 - **Описание:** границы модулей, DI, fail-open, процесс RFC и релиза.
-- **Ссылка:** `📁 CLAUDE.md | 🗃️ doc:CLAUDE_md | 🔑 sha:e55058e6eafd`
+- **Ссылка:** `📁 CLAUDE.md | 🗃️ doc:CLAUDE_md`
 - **Статус:** `🟢 VERIFIED`
 
 ## 4. ⚡ Quick Actions & Handoffs
 
 ```json
 {
-  "next_step": "gate-judge: GATE-002 (fix blockerClusters), затем секция B (история в футере); MCP-011; symbol-cards: CARD-002 (замер шага 0)",
+  "next_step": "gold A/B v0.8.1 ↔ main, затем релиз 0.9.0; дальше gate-judge: секция B (история в футере)",
   "required_input": "",
   "blocked_by": []
 }
@@ -186,12 +186,17 @@ graph TD
 {
   "self_check": {
     "links_verified": true,
-    "hashes_match": true,
     "no_hallucinations": true,
     "context_depth": "L0",
     "missing_info": []
   },
   "changelog": [
+    {
+      "date": "2026-12-25",
+      "action": "Хэши убраны из реестра: устаревание документов ловит дрейф cod-doc; next_step обновлён",
+      "author": "claude",
+      "scope": "master"
+    },
     {
       "date": "2026-10-09",
       "action": "Аудит RFC 14 в реестре; исправления точности и наблюдаемости карточек",
