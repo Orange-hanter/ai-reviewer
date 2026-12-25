@@ -1,0 +1,43 @@
+//! Каркас бинаря-моста: JSON `{"op": "...", ...аргументы}` на stdin, результат — JSON на
+//! stdout, ошибка — код 2 и `{"error": "..."}` на stderr (её текст читает `rustModule` в
+//! lib/rust-bin.mjs).
+
+use std::io::Read;
+
+use anyhow::{Context, Result};
+use serde_json::{json, Map, Value};
+
+/// Обслуживает один вызов: `handle(op, вход)` возвращает результат операции.
+pub fn serve(handle: impl FnOnce(&str, &Map<String, Value>) -> Result<Value>) {
+    if let Err(e) = run(handle) {
+        eprintln!("{}", json!({ "error": format!("{e:#}") }));
+        std::process::exit(2);
+    }
+}
+
+fn run(handle: impl FnOnce(&str, &Map<String, Value>) -> Result<Value>) -> Result<()> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).context("чтение stdin")?;
+    let v: Value = serde_json::from_str(&input).context("вход не является JSON")?;
+    let obj = v.as_object().context("вход должен быть JSON-объектом")?;
+    let op = obj.get("op").and_then(Value::as_str).unwrap_or("");
+    println!("{}", serde_json::to_string(&handle(op, obj)?)?);
+    Ok(())
+}
+
+/// Аргумент-массив: отсутствие и null — пустой список, как `|| []` в JS.
+pub fn array<'a>(obj: &'a Map<String, Value>, name: &str) -> Result<&'a [Value]> {
+    match obj.get(name) {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Array(a)) => Ok(a),
+        Some(_) => anyhow::bail!("аргумент '{name}' должен быть массивом"),
+    }
+}
+
+/// Аргумент-предел `slice(0, n)`; отсутствие — `default`.
+pub fn limit(obj: &Map<String, Value>, default: usize) -> Result<usize> {
+    match obj.get("limit") {
+        None => Ok(default),
+        Some(v) => v.as_u64().map(|n| n as usize).context("аргумент 'limit' должен быть целым ≥ 0"),
+    }
+}
