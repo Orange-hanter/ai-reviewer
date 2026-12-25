@@ -25,6 +25,7 @@
 //!   побайтовый; stableId — stable_id из structure_scip.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -68,10 +69,13 @@ fn js_string(v: Option<&Value>) -> String {
     }
 }
 
-fn line_number_re() -> Regex {
+fn line_number_re() -> &'static Regex {
+    // Один раз на процесс: вызывается на каждый узел графа, а компиляция на порядки дороже
+    // разбора строки — 5200 узлов занимали 6 с в debug-сборке (REL-011).
+    static RE: OnceLock<Regex> = OnceLock::new();
     // /(?:^|[:#])L?(\d+)(?::\d+)?$/ — номер строки, а не хвостовая колонка:
     // 'src/a.ts:10:5' → 10, 'src/a.ts#L10' → 10
-    Regex::new(r"(?:^|[:#])L?([0-9]+)(?::[0-9]+)?$").unwrap()
+    RE.get_or_init(|| Regex::new(r"(?:^|[:#])L?([0-9]+)(?::[0-9]+)?$").unwrap())
 }
 
 /// lineNumber: /(?:^|[:#])L?(\d+)(?::\d+)?$/ на String(value || '').
@@ -462,7 +466,7 @@ pub fn extract_graphify_facts(raw: Option<&Value>, options: &GraphifyOptions) ->
     let boundaries = boundary_candidates(&kept_paths, options.layout.as_ref());
 
     let mut entities: Vec<Value> = Vec::new();
-    let mut entity_by_graph_id: HashMap<String, Value> = HashMap::new();
+    let mut entity_by_graph_id: HashMap<String, usize> = HashMap::new();
     for candidate in kept {
         let path = string_or_empty(candidate.get("path"));
         let observed_id = stable_id("entity", &[
@@ -513,12 +517,8 @@ pub fn extract_graphify_facts(raw: Option<&Value>, options: &GraphifyOptions) ->
             "externalIds".into(),
             json!({ "graphify": candidate.get("graphId").and_then(Value::as_str).unwrap_or("") }),
         );
-        let value = Value::Object(entity);
-        entity_by_graph_id.insert(
-            candidate.get("graphId").and_then(Value::as_str).unwrap_or("").to_string(),
-            value.clone(),
-        );
-        entities.push(value);
+        entity_by_graph_id.insert(graph_id, entities.len());
+        entities.push(Value::Object(entity));
     }
 
     let mut ambiguous_sorted: Vec<(String, usize)> = ambiguous_gods.into_iter().collect();
@@ -538,11 +538,11 @@ pub fn extract_graphify_facts(raw: Option<&Value>, options: &GraphifyOptions) ->
             continue;
         }
         let from = match entity_by_graph_id.get(&js_string(edge.get("source"))) {
-            Some(v) => v.clone(),
+            Some(&k) => &entities[k],
             None => continue,
         };
         let to = match entity_by_graph_id.get(&js_string(edge.get("target"))) {
-            Some(v) => v.clone(),
+            Some(&k) => &entities[k],
             None => continue,
         };
         let conf = edge_confidence(edge.get("confidence"));
@@ -581,8 +581,8 @@ pub fn extract_graphify_facts(raw: Option<&Value>, options: &GraphifyOptions) ->
     if truncated_edges {
         warnings.push(format!("dependencies truncated at {}", options.max_edges));
     }
-    let dependencies: Vec<Value> =
-        dependency_candidates[..dependency_candidates.len().min(options.max_edges)].to_vec();
+    dependency_candidates.truncate(options.max_edges);
+    let dependencies = dependency_candidates;
 
     let mut contracts: Vec<Value> = Vec::new();
     let mut contract_keys: HashSet<String> = HashSet::new();
@@ -657,8 +657,8 @@ pub fn extract_graphify_facts(raw: Option<&Value>, options: &GraphifyOptions) ->
     if truncated_contracts {
         warnings.push(format!("contracts truncated at {}", options.max_contracts));
     }
-    let mut kept_contracts = contracts[..contracts.len().min(options.max_contracts)].to_vec();
-    kept_contracts.sort_by(|a, b| {
+    contracts.truncate(options.max_contracts);
+    contracts.sort_by(|a, b| {
         locale_compare(
             a.get("id").and_then(Value::as_str).unwrap_or(""),
             b.get("id").and_then(Value::as_str).unwrap_or(""),
@@ -699,11 +699,11 @@ pub fn extract_graphify_facts(raw: Option<&Value>, options: &GraphifyOptions) ->
     });
 
     let mut out = Map::new();
-    out.insert("boundaries".into(), json!(boundaries));
-    out.insert("entities".into(), json!(entities));
-    out.insert("contracts".into(), json!(kept_contracts));
-    out.insert("dependencies".into(), json!(dependencies));
-    out.insert("testCases".into(), json!(test_cases));
+    out.insert("boundaries".into(), Value::Array(boundaries));
+    out.insert("entities".into(), Value::Array(entities));
+    out.insert("contracts".into(), Value::Array(contracts));
+    out.insert("dependencies".into(), Value::Array(dependencies));
+    out.insert("testCases".into(), Value::Array(test_cases));
     out.insert("warnings".into(), json!(warnings));
     out.insert(
         "truncated".into(),
