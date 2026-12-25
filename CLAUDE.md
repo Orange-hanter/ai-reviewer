@@ -62,7 +62,8 @@ sticky + inline + Δ-блок в GitHub, JSON/SARIF-артефакт, JSONL obse
 Три места, где состав вызовов решается, а не задан: контекст **добавленного** файла не
 прикладывается (его дифф и есть содержимое, `collectAddedPaths`); чанк без исполняемого
 файла идёт одним агрегатором без жюри (`lib/chunk-routing.mjs`) — и потому его находки не
-блокируют merge; роли, назначенные на одну модель, опрашиваются одним вызовом
+блокируют merge (кроме поднятых по RFC 26 и подтверждённых verifier'ом); роли, назначенные на
+одну модель, опрашиваются одним вызовом
 (`lib/specialist-merge.mjs`), причём сорванный формат секций НЕ раздаёт один текст трём
 ролям — это подделало бы консенсус для refutation. Прежде чем добавлять роль или контекст,
 посмотри `efficiencyMetrics` в `run_end`: знаменатель там — находки, доехавшие до человека.
@@ -103,7 +104,9 @@ export) — от рабочего каталога через `profile.paths.*`,
 
 **Два независимых судьи.** Агрегатор и verifier намеренно вне пула advisors. Блок требует
 refutation жюри + вердикта verifier + `confidence ≥ REVIEW_CONFIDENCE_MIN`. Blast-radius
-majors (`source === BLAST_FINDING_SOURCE`) — soft: без verifier не блокируют.
+majors (`source === BLAST_FINDING_SOURCE`) — soft: без verifier не блокируют. Так же — находка об
+обходе входа, поднятая с minor до major (`severityRaisedFrom`, `rust/src/access_floor.rs`, RFC 26);
+подъём идёт после refutation и до verifier'а.
 
 **Блокировка и маршрут разведены.** «Блокирует ли» — по severity (`REVIEW_BLOCK_ON`);
 «где показывать» — по сумме детерминированных сигналов в `lib/actionability.mjs`. Не
@@ -172,7 +175,7 @@ dry-run MoA, `wait: false` + поллинг по `jobId`, RFC 08–12) и `curso
   сохраняй этот порядок.
 - **Eval fixture** = каталог `fixtures/<id>/` с `meta.json` (`expected`), `diff.patch`,
   `findings.json`, опц. `verifier.json`. Тест `eval harness: все fixtures green` сверяет
-  число seed-кейсов (20) — при добавлении поправь счётчик. Каталогов в `fixtures/` больше:
+  число seed-кейсов (26) — при добавлении поправь счётчик. Каталогов в `fixtures/` больше:
   `fixtures/structure/` — контрактные образцы схем, не eval-кейсы (нет `meta.json` → пропускаются).
 - **Gold** (`gold/<id>/`) — диффы для прогона с LLM; падающий кейс — сигнал, не мусор.
 - Шаблоны workflow в `examples/ci/` покрыты контрактными тестами в `test/pr-review.eval.test.mjs`.

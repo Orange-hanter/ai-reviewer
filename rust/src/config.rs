@@ -850,6 +850,7 @@ pub fn load_review_config_parts(env: &Map<String, Value>, profile: &Value) -> Va
             "blastVerify": env_mode(env, "REVIEW_BLAST_VERIFY", "1"),
             "strict": strict,
             "requireQuote": require_quote,
+            "accessFloor": env_flag(env, "REVIEW_ACCESS_FLOOR", true),
         }),
     );
     out.insert("cost".into(), json!({ "priceMap": price_map }));

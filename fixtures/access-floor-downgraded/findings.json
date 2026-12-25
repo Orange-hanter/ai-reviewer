@@ -1,0 +1,22 @@
+{
+  "findings": [
+    {
+      "file": "server/util/password.ts",
+      "line": 11,
+      "severity": "minor",
+      "confidence": 0.9,
+      "title": "verifyPassword accepts any password when the stored hash is empty",
+      "body": "Buffer.from(hex) is empty",
+      "model": "m1"
+    },
+    {
+      "file": "server/util/password.ts",
+      "line": 11,
+      "severity": "minor",
+      "confidence": 0.9,
+      "title": "Password length limit is hard-coded",
+      "body": "move to config",
+      "model": "m1"
+    }
+  ]
+}

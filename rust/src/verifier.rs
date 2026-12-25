@@ -68,7 +68,9 @@ pub fn select_verifier_candidates(
     let is_blast = |i: &usize| {
         findings[*i].get("source").and_then(Value::as_str) == Some(BLAST_FINDING_SOURCE)
     };
-    blockers.sort_by_key(|i| (sev_order(findings[*i].get("severity")), is_blast(i)));
+    // RFC 26: поднятые — после тех, кого major назвала сама модель: подъём не вытесняет их при капе.
+    let is_raised = |i: &usize| js_truthy(findings[*i].get("severityRaisedFrom").unwrap_or(&Value::Null));
+    blockers.sort_by_key(|i| (sev_order(findings[*i].get("severity")), is_blast(i), is_raised(i)));
     blockers.truncate(max);
 
     if advisory_max == 0 || advisory_candidates.is_empty() {
@@ -382,5 +384,17 @@ mod tests {
         assert_eq!(out.kept, vec![0]);
         assert_eq!(out.mutations[0].set["verifierStatus"], "verified");
         assert_eq!(out.mutations[0].set["verifierReason"], "последний");
+    }
+
+    #[test]
+    fn raised_findings_come_after_model_majors_at_the_cap() {
+        let findings = [
+            json!({"severity": "major", "severityRaisedFrom": "minor"}),
+            json!({"severity": "major"}),
+            json!({"severity": "critical"}),
+        ];
+        let tiers = [json!("critical"), json!("major")];
+        assert_eq!(select_verifier_candidates(&findings, &tiers, 2, &[], 0), [2, 1]);
+        assert_eq!(select_verifier_candidates(&findings, &tiers, 3, &[], 0), [2, 1, 0]);
     }
 }
