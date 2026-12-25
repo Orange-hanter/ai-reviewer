@@ -11,7 +11,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createLlmClient } from '../lib/llm.mjs';
 import { defaultRustBin } from '../lib/rust-bin.mjs';
 
@@ -200,3 +202,34 @@ for (const forceJs of [false, true]) {
     }
   });
 }
+
+// Бинарь собран до появления каскада: поле `cascade` он молча игнорирует и отвечает форматом
+// одного запроса. Обёртка отдавала undefined, и ревью падало на `reading '__repaired'`.
+test('бинарь старее движка: понятная ошибка вместо undefined, следующие вызовы — без запуска', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stale-llm-'));
+  const bin = join(dir, 'llm');
+  const calls = join(dir, 'calls');
+  writeFileSync(bin, `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(calls)}, 'x');
+process.stdin.resume().on('end', () => console.log(JSON.stringify({
+  content: '{"findings":[]}', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }, throttled: false,
+})));
+`, { mode: 0o755 });
+  const prev = { bin: process.env.AI_REVIEWER_LLM_BIN, js: process.env.AI_REVIEWER_LLM_FORCE_JS };
+  process.env.AI_REVIEWER_LLM_BIN = bin;
+  delete process.env.AI_REVIEWER_LLM_FORCE_JS;
+  const logs = [], records = [];
+  const stale = (e) => /старее движка/.test(e.message) && e.message.includes(bin) && /cargo build/.test(e.message);
+  try {
+    const c = client('http://127.0.0.1:9', logs, records);
+    await assert.rejects(c.chatJson([{ role: 'user', content: 'x' }], 'm1'), stale);
+    await assert.rejects(c.chatText([{ role: 'user', content: 'x' }], 'm2'), stale);
+    assert.equal(readFileSync(calls, 'utf8'), 'x', 'второй вызов не запускает бинарь и не платит за ответ');
+    assert.equal(records.length, 1, 'оплаченный ответ учтён в цене');
+  } finally {
+    for (const [k, v] of [['AI_REVIEWER_LLM_BIN', prev.bin], ['AI_REVIEWER_LLM_FORCE_JS', prev.js]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

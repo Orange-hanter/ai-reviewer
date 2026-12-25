@@ -19,6 +19,11 @@ last_updated: 2026-12-24
   CI: `download-artifact` v8, `attest-build-provenance` v4; `graphifyy` 0.9.133 (ответы `affected`
   совпали с 0.9.111).
 
+- fix: бинарь `llm`, собранный до каскада ретраев, назван причиной сбоя. После обновления движка
+  без `cargo build` каждая JSON-модель падала с `Cannot read properties of undefined (reading
+  '__repaired')`, а advisors молча работали без ретраев. Теперь — `бинарь llm старее движка` с
+  путём и командой пересборки. Релизных архивов не касается: там бинари того же тега.
+
 - fix: ревью-MCP называет неверный `headSha` форматом. Пин не из 7–64 hex-символов отвечал
   `headSha is required`, и агент искал пропавший аргумент; теперь — `headSha must be 7–64 hex
   chars`. Отсутствующий пин — по-прежнему `required`.
