@@ -10,6 +10,12 @@ last_updated: 2026-12-24
 
 ## Unreleased
 
+- feat: FP-фильтр (`fp-patterns`, `absent-path`), `blast-findings`, `context-window`, `triage`, `cost`,
+  `icons`, `prompt-layout` и `swarm` работают на Rust; JS остаётся копией для запуска без бинарей
+  ([RFC 20](proposals/20-rust-primary.md)). Диалект паттернов в `fp-patterns.jsonl` прежний — JS
+  RegExp (крейт `regress`).
+- fix: эмодзи, разрезанный при обрезке текста, больше не роняет вызов Rust-бинаря: непарный суррогат
+  уходит в бинарь как U+FFFD.
 - feat: `structure-identity`, `structure-context`, `structure-drift` и `structure-export` работают на
   Rust; JS остаётся копией для запуска без бинарей ([RFC 20](proposals/20-rust-primary.md)).
   Структура ответов прежняя, запись файлов — по-прежнему в JS.

@@ -15,7 +15,7 @@ import { buildRepoPathIndex, listRepoFiles } from './lib/absent-path.mjs';
 import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
 import { routeFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
-import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, exportedUnderOtherName } from './lib/context-window.mjs';
+import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, anyExportsUnderOtherName } from './lib/context-window.mjs';
 import { collectCallees } from './lib/callees.mjs';
 import {
   buildSymbolCards, createLineReader, selectChunkCards, symbolCardsHashInput, symbolCardsOutcome, isAbsenceClaim,
@@ -215,7 +215,7 @@ async function runVerifierStage(allFindings, {
     const nothingToCheck = (f) => {
       const mention = symbolMention(outside.get(f.file), f.blastSymbol);
       if (mention === 'import') return f.blastChange === 'body';
-      return mention === 'absent' && !modules.some((text) => exportedUnderOtherName(text, f.blastSymbol));
+      return mention === 'absent' && !anyExportsUnderOtherName(modules, f.blastSymbol);
     };
     for (const f of allFindings) {
       if (f.source !== BLAST_FINDING_SOURCE || !outside.has(f.file) || !f.blastSymbol) continue;

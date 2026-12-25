@@ -8,22 +8,31 @@
 //! findings.json из fixtures/). Логика сравнения появится в Фазе 1
 //! после порта diff/findings из lib/*.mjs.
 
+pub mod absent_path;
 pub mod access_floor;
 pub mod actionability;
+pub mod blast_findings;
 pub mod callees;
 pub mod config;
+pub mod context_window;
 pub mod contract;
+pub mod cost;
 pub mod diff;
 pub mod engine;
 pub mod export;
-pub mod fixtures;
 pub mod findings;
+pub mod fixtures;
+pub mod fp_filter;
+pub mod fp_patterns;
 pub mod github;
+pub mod icons;
+pub mod js_regex;
 pub mod json_bin;
 pub mod json_repair;
 pub mod llm;
 pub mod metrics;
 pub mod prompt;
+pub mod prompt_layout;
 pub mod report;
 pub mod router;
 pub mod specialists;
@@ -40,4 +49,5 @@ pub mod structure_mutation;
 pub mod structure_protocol;
 pub mod structure_scip;
 pub mod structure_tests;
+pub mod triage;
 pub mod verifier;

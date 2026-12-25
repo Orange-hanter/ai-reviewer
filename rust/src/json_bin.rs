@@ -34,6 +34,21 @@ pub fn array<'a>(obj: &'a Map<String, Value>, name: &str) -> Result<&'a [Value]>
     }
 }
 
+/// Аргумент-массив строк; не-строки приводятся, как `String(x)` в JS.
+pub fn strings(obj: &Map<String, Value>, name: &str) -> Result<Vec<String>> {
+    Ok(array(obj, name)?.iter().map(crate::findings::js_to_string).collect())
+}
+
+/// Строковый аргумент; нет или не строка — пустая.
+pub fn text<'a>(obj: &'a Map<String, Value>, name: &str) -> &'a str {
+    obj.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Числовой аргумент; NaN и ±Infinity приходят строками (в JSON их нет).
+pub fn number(obj: &Map<String, Value>, name: &str) -> f64 {
+    obj.get(name).and_then(crate::findings::js_to_number).unwrap_or(f64::NAN)
+}
+
 /// Аргумент-предел `slice(0, n)`; отсутствие — `default`.
 pub fn limit(obj: &Map<String, Value>, default: usize) -> Result<usize> {
     match obj.get("limit") {

@@ -108,6 +108,12 @@ test('execRustBin: exit ≠ 0 не повторяется, stderr доходит
   assert.equal(count(), 1);
 });
 
+test('execRustBin: половина эмодзи в тексте — U+FFFD, экранированный текст «\\ud83d» не меняется', () => {
+  const { bin } = stubBin('cat');
+  const sent = { cut: `конец ${'🔴'.slice(0, 1)}`, low: '🔴'.slice(1), whole: '🔴', text: '\\ud83d \\\\ud83d' };
+  assert.deepEqual(JSON.parse(execRustBin(bin, JSON.stringify(sent))), { ...sent, cut: 'конец \uFFFD', low: '\uFFFD' });
+});
+
 test('rustModule: ответ бинаря, его ошибка — текстом, FORCE_JS и отсутствие бинаря — null', () => {
   const env = (value) => { process.env.AI_REVIEWER_STUB_MODULE_BIN = value; };
   const call = rustModule('stub_module');

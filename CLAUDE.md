@@ -127,7 +127,8 @@ majors (`source === BLAST_FINDING_SOURCE`) — soft: без verifier не бло
 ## Rust-ядро
 
 `rust/` — порт части `lib/*.mjs` (diff, router, findings, engine, llm, prompt, specialists,
-verifier, report, github, export, actionability, metrics, config/profile, json, structure-*).
+verifier, report, github, export, actionability, metrics, config/profile, json, structure-*, FP-фильтр
+с absent-path, blast-findings, context-window, triage, cost, icons, prompt-layout, swarm).
 JS-модуль остаётся обёрткой с тем же API: зовёт бинарь (JSON на stdin), найденный
 `lib/rust-bin.mjs` (`AI_REVIEWER_RUST_BIN_DIR` → `rust/target/debug` → `release` → `rust/bin` из
 архива релиза), а без бинаря работает deprecated JS-копия. Новый путь к бинарю — только через `defaultRustBin`
