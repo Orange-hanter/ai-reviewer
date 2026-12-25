@@ -81,6 +81,7 @@ async function main() {
   const agg = aggregateBenchmark(results);
   console.log('=== pr-review benchmark ===');
   console.log(`Cases: ${agg.passed}/${agg.total} passed (${agg.passRate != null ? `${Math.round(agg.passRate * 100)}%` : '—'})`);
+  if (agg.unmeasured) console.log(`не измерено (модель недоступна): ${agg.unmeasured} — в доли не входят`);
   if (agg.wouldBlock.expected) {
     console.log(`wouldBlock match: ${agg.wouldBlock.matched}/${agg.wouldBlock.expected} (${Math.round((agg.wouldBlock.rate || 0) * 100)}%)`);
   }
@@ -97,6 +98,10 @@ async function main() {
     console.log(`mustNotFind violations: ${agg.precision.fpViolations}`);
   }
   for (const r of results) {
+    if (r.unmeasured) {
+      console.log(`⚠️ ${r.id} — не измерен: ${r.unmeasured}`);
+      continue;
+    }
     const mark = r.score?.ok ? '✅' : '❌';
     console.log(`${mark} ${r.id}${r.note ? ` (${r.note})` : ''}`);
     for (const hint of r.score?.precisionHints || []) console.log(`   ✗ ${hint}`);

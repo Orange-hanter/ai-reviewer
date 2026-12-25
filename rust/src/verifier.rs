@@ -12,6 +12,7 @@
 //! - dedup advisory-кандидатов — по идентичности объекта; в JSON-контракте
 //!   это индексы в массиве findings (обёртка сопоставляет по ссылке, а при
 //!   объекте вне массива деградирует на чистый JS);
+//! - вердикт, назвавший место другого кандидата (`at`, BLV-015), уходит к нему — только в Rust;
 //! - вердикты: keyed map по candidateIndex (последний побеждает), только
 //!   целочисленные индексы; отсутствующий/ложный decision → missing
 //!   (fail-open: находка остаётся; strictUnverified → minor + unverified);
@@ -68,7 +69,9 @@ pub fn select_verifier_candidates(
     let is_blast = |i: &usize| {
         findings[*i].get("source").and_then(Value::as_str) == Some(BLAST_FINDING_SOURCE)
     };
-    blockers.sort_by_key(|i| (sev_order(findings[*i].get("severity")), is_blast(i)));
+    // RFC 26: поднятые — после тех, кого major назвала сама модель: подъём не вытесняет их при капе.
+    let is_raised = |i: &usize| js_truthy(findings[*i].get("severityRaisedFrom").unwrap_or(&Value::Null));
+    blockers.sort_by_key(|i| (sev_order(findings[*i].get("severity")), is_blast(i), is_raised(i)));
     blockers.truncate(max);
 
     if advisory_max == 0 || advisory_candidates.is_empty() {
@@ -122,6 +125,56 @@ fn tmpl(v: Option<&Value>) -> String {
     }
 }
 
+/// `at` вердикта: путь и строка. `файл:12`, `файл:12-14`, `[major] файл:12`, обратные кавычки.
+fn parse_at(at: &str) -> (String, Option<i64>) {
+    let mut s = at.trim().trim_matches('`').trim();
+    if s.starts_with('[') {
+        s = s.rsplit("] ").next().unwrap_or(s).trim();
+    }
+    if let Some((path, tail)) = s.rsplit_once(':') {
+        if let Ok(line) = tail.split('-').next().unwrap_or("").trim().parse::<i64>() {
+            return (path.to_string(), Some(line));
+        }
+    }
+    (s.to_string(), None)
+}
+
+/// Кому на самом деле вынесен вердикт (BLV-015).
+#[derive(Debug, PartialEq)]
+enum Anchor {
+    /// Номер верен, либо места нет, либо оно ничего не говорит.
+    Keep,
+    /// Место другого кандидата, и он один.
+    Move(usize),
+    /// Место других кандидатов, и их несколько: чей вердикт — неизвестно.
+    Lost,
+}
+
+/// Модель сбивается со счёта: причина под номером N описывает кандидата N+1. Номер сверяется с
+/// местом, которое назвал сам вердикт. Место, не похожее ни на одного кандидата, — огрех формата,
+/// а не сдвиг: вердикт остаётся при своём номере.
+fn resolve_anchor(idx: usize, at: Option<&str>, all: &[Value], candidates: &[usize]) -> Anchor {
+    let Some(at) = at.filter(|s| !s.trim().is_empty()) else { return Anchor::Keep };
+    let (path, line) = parse_at(at);
+    let hit = |i: usize| {
+        let f = &all[candidates[i]];
+        f.get("file").and_then(Value::as_str) == Some(path.as_str())
+            && match (line, f.get("line").and_then(Value::as_i64).filter(|l| *l > 0)) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    };
+    if hit(idx) {
+        return Anchor::Keep;
+    }
+    let others: Vec<usize> = (0..candidates.len()).filter(|i| hit(*i)).collect();
+    match others.as_slice() {
+        [] => Anchor::Keep,
+        [one] => Anchor::Move(*one),
+        _ => Anchor::Lost,
+    }
+}
+
 /// Порт applyVerifierVerdicts. candidates — ИНДЕКСЫ в allFindings (обёртка
 /// сопоставляет объекты по ссылке; объект вне массива → деградация на JS).
 pub fn apply_verifier_verdicts(
@@ -133,12 +186,35 @@ pub fn apply_verifier_verdicts(
     // verdictMap: candidateIndex → verdict; последний побеждает, только
     // целочисленные индексы (Number.isInteger в JS).
     let mut verdict_map: std::collections::HashMap<usize, &Value> = std::collections::HashMap::new();
+    let mut moved: std::collections::HashMap<usize, &Value> = std::collections::HashMap::new();
+    let (mut realigned, mut misplaced) = (0, 0);
     for v in verdicts {
         let Some(idx) = v.get("candidateIndex").and_then(Value::as_i64) else { continue };
         if idx < 0 || idx as usize >= candidate_indices.len() {
             continue;
         }
-        verdict_map.insert(idx as usize, v);
+        let at = v.get("at").and_then(Value::as_str);
+        match resolve_anchor(idx as usize, at, all_findings, candidate_indices) {
+            Anchor::Keep => {
+                verdict_map.insert(idx as usize, v);
+            }
+            // Среди перенесённых к одному кандидату тоже побеждает последний (BLV-016).
+            Anchor::Move(to) => {
+                if moved.insert(to, v).is_some() {
+                    misplaced += 1;
+                }
+            }
+            Anchor::Lost => misplaced += 1,
+        }
+    }
+    // Вердикт под верным номером важнее перенесённого.
+    for (to, v) in moved {
+        if let std::collections::hash_map::Entry::Vacant(slot) = verdict_map.entry(to) {
+            slot.insert(v);
+            realigned += 1;
+        } else {
+            misplaced += 1;
+        }
     }
 
     let mut removed: Vec<usize> = Vec::new();
@@ -147,6 +223,14 @@ pub fn apply_verifier_verdicts(
     let mut stats = Map::new();
     for k in ["verified", "rejected", "downgraded", "missing", "unverified"] {
         stats.insert(k.to_string(), json!(0));
+    }
+    // Только при сдвиге: без него статистика та же, что у JS-копии.
+    if realigned + misplaced > 0 {
+        stats.insert("realigned".into(), json!(realigned));
+        stats.insert("misplaced".into(), json!(misplaced));
+        logs.push(format!(
+            "verifier: номера вердиктов не сошлись с местами кандидатов — перенесено {realigned}, отброшено {misplaced}"
+        ));
     }
     let bump = |stats: &mut Map<String, Value>, key: &str| {
         let n = stats.get(key).and_then(Value::as_i64).unwrap_or(0) + 1;
@@ -334,6 +418,91 @@ mod tests {
         );
     }
 
+    fn at_candidates() -> Vec<Value> {
+        // Orakul #1186: пять вызовов вне PR, места — из прогона.
+        [
+            ("featureCatalog.ts", 25), ("moduleMatrix.ts", 230), ("discount.ts", 164),
+            ("policyRoutes.ts", 37), ("moduleCatalog.test.ts", 76),
+        ]
+        .iter()
+        .map(|(f, l)| json!({"file": f, "line": l, "severity": "major", "title": "Код вне PR"}))
+        .collect()
+    }
+
+    #[test]
+    fn shifted_verdicts_go_to_the_candidates_they_name() {
+        let all = at_candidates();
+        // Модель пропустила кандидата 1 и дальше считала на единицу меньше.
+        let verdicts = vec![
+            json!({"candidateIndex": 0, "at": "featureCatalog.ts:25", "decision": "rejected", "reason": "r0"}),
+            json!({"candidateIndex": 1, "at": "discount.ts:164", "decision": "rejected", "reason": "r2"}),
+            json!({"candidateIndex": 2, "at": "policyRoutes.ts:37", "decision": "verified", "reason": "r3"}),
+            json!({"candidateIndex": 3, "at": "`moduleCatalog.test.ts:76`", "decision": "rejected", "reason": "r4"}),
+        ];
+        let out = apply_verifier_verdicts(&all, &[0, 1, 2, 3, 4], &verdicts, true);
+        assert_eq!(out.kept, vec![1, 3]);
+        let reason = |i: usize| out.mutations.iter().find(|m| m.index == i).unwrap().set["verifierReason"].clone();
+        assert_eq!((reason(0), reason(2), reason(3), reason(4)), (json!("r0"), json!("r2"), json!("r3"), json!("r4")));
+        assert_eq!(out.stats["missing"], 1);
+        assert_eq!(out.stats["realigned"], 3);
+        assert_eq!(out.stats["misplaced"], 0);
+        assert!(out.logs[0].contains("перенесено 3, отброшено 0"));
+    }
+
+    #[test]
+    fn verdict_in_its_own_place_beats_a_moved_one() {
+        let all = at_candidates();
+        let verdicts = vec![
+            json!({"candidateIndex": 0, "at": "discount.ts:164", "decision": "rejected", "reason": "чужой"}),
+            json!({"candidateIndex": 2, "at": "discount.ts:164", "decision": "verified", "reason": "свой"}),
+        ];
+        let out = apply_verifier_verdicts(&all, &[0, 1, 2], &verdicts, false);
+        assert_eq!(out.kept.len(), 5);
+        assert_eq!(out.stats["misplaced"], 1);
+        assert_eq!(out.mutations.len(), 1);
+        assert_eq!(out.mutations[0].set["verifierReason"], "свой");
+    }
+
+    #[test]
+    fn last_of_the_verdicts_moved_to_one_candidate_wins() {
+        // BLV-016: то же правило, что у вердиктов под своим номером.
+        let all = at_candidates();
+        let verdicts = vec![
+            json!({"candidateIndex": 0, "at": "discount.ts:164", "decision": "rejected", "reason": "первый"}),
+            json!({"candidateIndex": 1, "at": "discount.ts:164", "decision": "verified", "reason": "последний"}),
+        ];
+        let out = apply_verifier_verdicts(&all, &[0, 1, 2], &verdicts, false);
+        assert_eq!(out.kept.len(), 5);
+        assert_eq!(out.mutations.len(), 1);
+        assert_eq!(out.mutations[0].index, 2);
+        assert_eq!(out.mutations[0].set["verifierReason"], "последний");
+        assert_eq!((&out.stats["realigned"], &out.stats["misplaced"]), (&json!(1), &json!(1)));
+    }
+
+    #[test]
+    fn ambiguous_place_drops_the_verdict() {
+        let mut all = at_candidates();
+        all.push(json!({"file": "policyRoutes.ts", "line": 37, "severity": "major", "title": "другой символ"}));
+        let v = [json!({"candidateIndex": 0, "at": "policyRoutes.ts:37", "decision": "rejected"})];
+        let out = apply_verifier_verdicts(&all, &[0, 3, 5], &v, false);
+        assert_eq!(out.kept.len(), 6, "чей вердикт — неизвестно, никого не снимаем");
+        assert_eq!(out.stats["misplaced"], 1);
+        // Номер одного из двух — место подходит, вердикт его.
+        let v = [json!({"candidateIndex": 2, "at": "policyRoutes.ts:37", "decision": "rejected"})];
+        assert_eq!(apply_verifier_verdicts(&all, &[0, 3, 5], &v, false).kept, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn unusable_place_keeps_the_number() {
+        let all = at_candidates();
+        for at in ["", "candidate 1", "featureMap.ts:232", "moduleMatrix.ts", "moduleMatrix.ts:230-233", "[major] moduleMatrix.ts:230", "moduleMatrix.ts:9"] {
+            let v = [json!({"candidateIndex": 1, "at": at, "decision": "rejected"})];
+            let out = apply_verifier_verdicts(&all, &[0, 1, 2], &v, false);
+            assert_eq!(out.kept, vec![0, 2, 3, 4], "{at}");
+            assert!(!out.stats.contains_key("realigned"), "{at}");
+        }
+    }
+
     #[test]
     fn apply_strict_missing_demotes_to_minor() {
         let all = vec![
@@ -382,5 +551,17 @@ mod tests {
         assert_eq!(out.kept, vec![0]);
         assert_eq!(out.mutations[0].set["verifierStatus"], "verified");
         assert_eq!(out.mutations[0].set["verifierReason"], "последний");
+    }
+
+    #[test]
+    fn raised_findings_come_after_model_majors_at_the_cap() {
+        let findings = [
+            json!({"severity": "major", "severityRaisedFrom": "minor"}),
+            json!({"severity": "major"}),
+            json!({"severity": "critical"}),
+        ];
+        let tiers = [json!("critical"), json!("major")];
+        assert_eq!(select_verifier_candidates(&findings, &tiers, 2, &[], 0), [2, 1]);
+        assert_eq!(select_verifier_candidates(&findings, &tiers, 3, &[], 0), [2, 1, 0]);
     }
 }

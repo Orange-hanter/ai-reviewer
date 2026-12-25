@@ -8,6 +8,7 @@
 //! findings.json из fixtures/). Логика сравнения появится в Фазе 1
 //! после порта diff/findings из lib/*.mjs.
 
+pub mod access_floor;
 pub mod actionability;
 pub mod callees;
 pub mod config;

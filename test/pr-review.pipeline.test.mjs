@@ -398,7 +398,7 @@ test('export R9: fp/verifierStatus/actionabilityScore в артефакте, fp 
       env: { REVIEW_EXPORT: '1', REVIEW_EXPORT_DIR: exportDir, REVIEW_VERIFIER: '1' },
     });
     const payload = JSON.parse(await readFile(join(exportDir, 'orakul-ai-review.json'), 'utf8'));
-    assert.equal(payload.version, 3, 'версия артефакта поднята вместе с полями');
+    assert.equal(payload.version, 4, 'версия артефакта поднята вместе с полями');
 
     const blocker = payload.findings.find((f) => f.severity === 'critical');
     assert.ok(blocker.fp, 'отпечаток кода в артефакте');
@@ -533,6 +533,24 @@ test('pipeline: verifier — вердикт второго батча ложит
   // 🔴12, а не 🔴11: rejected с индексом 0 второго батча не лёг на индекс 0 первого
   assert.ok(md.includes('🔴12'), 'первые 12 подтверждены');
   assert.ok(!md.includes('баг 13'), '13-я отклонена своим вердиктом');
+});
+
+// BLV-015, Orakul #1186: модель пропустила кандидата и дальше считала на единицу меньше.
+test('pipeline: verifier — вердикт со сбитым номером уходит к находке, чьё место он назвал', {
+  skip: existsSync(defaultRustBin('verifier')) ? false : 'нужен Rust-бинарь verifier (rust-owned)',
+}, async () => {
+  const reviews = [{ model: 'm1', summary: 's', verdict: 'changes_requested', findings: thirteenCriticals().slice(0, 4) }];
+  const verifyFindings = async () => [
+    { candidateIndex: 0, at: 'foo.ts:1', decision: 'rejected', reason: 'нет бага' },
+    { candidateIndex: 1, at: 'foo.ts:3', decision: 'rejected', reason: 'нет бага' },
+    { candidateIndex: 2, at: 'foo.ts:4', decision: 'verified', reason: 'баг есть' },
+  ];
+  const { code, calls } = await runPipeline({ diff: CODE_DIFF, reviews, verifyFindings, env: { REVIEW_VERIFIER: '1' } });
+  assert.equal(code, 1);
+  const md = calls.upsertSticky[0];
+  assert.ok(md.includes('🔴1 🟠0 🟡1'), 'подтверждена одна, пропущенная — minor');
+  assert.ok(md.includes('баг 4') && md.includes('баг 2'));
+  assert.ok(!md.includes('баг 3') && !md.includes('баг 1'), 'отклонённые сняты');
 });
 
 test('pipeline: verifier strict — сверх капа × батчей (REVIEW_VERIFIER_BATCHES=1) 13-я понижается до minor', async () => {
@@ -984,18 +1002,22 @@ async function runCallees(env, { broken = false } = {}) {
     });
     const events = (await readFile(join(root, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
     const state = env.REVIEW_INCREMENTAL ? JSON.parse(await readFile(join(root, 'state.json'), 'utf8')) : null;
-    return { seen, reads, state, event: events.find((r) => r.type === 'verifier_callees') };
+    return { seen, reads, state, event: events.find((r) => r.type === 'verifier_callees'), verdicts: events.find((r) => r.type === 'verifier') };
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }
 
 test('callees (RFC 25): rate limit из другого файла попадает во вход verifier\'а', { skip: skipNoContract }, async () => {
-  const { seen, event } = await runCallees({ REVIEW_VERIFIER_CALLEES: '1' });
+  const { seen, event, verdicts } = await runCallees({ REVIEW_VERIFIER_CALLEES: '1' });
   assert.equal(seen.length, 1);
   assert.match(seen[0].referencedCode, /2: app\.use\('\/api\/pos\/telemetry', rateLimit\(\{ max: 120 \}\)\);/);
   assert.match(seen[0].referencedCode, /`parseBatch` — server\/body\.ts:1\nexport function parseBatch/);
   assert.deepEqual([event.bodies, event.mounts, event.dropped, event.unresolved], [1, 1, 0, 0]);
+  assert.ok(verdicts, 'событие verifier записано');
+  // По этим полям отчёт метрик сравнивает прогоны с блоком и без (RFC 25, шаг 2).
+  assert.deepEqual([verdicts.callees, typeof verdicts.pr, verdicts.bySource], [true, 'number', { llm: { rejected: 1 } }]);
+  assert.equal((await runCallees({})).verdicts.callees, false);
 });
 
 test('callees (RFC 25): нечитаемый файл — не «нет файла», двойник рядом не подставляется', { skip: skipNoContract }, async () => {
@@ -1026,6 +1048,100 @@ test('callees (RFC 25): выключено — файлы не читаются;
   assert.equal(broken.seen.length, 1, 'verifier вызван');
   assert.equal(broken.seen[0].referencedCode, undefined);
   assert.equal(broken.event.bodies, 0);
+});
+
+// RFC 26: случаи Orakul #624 и #661 — верная находка об обходе входа вышла как minor.
+const skipNoFloor = existsSync(defaultRustBin('findings')) ? false : 'нужен Rust-бинарь findings (rust-owned, RFC 26)';
+const ANY_PASSWORD = 'Пустой expected-хэш при verifyPassword может пройти на любой пароль';
+
+async function runFloor(finding, { decision = 'verified', env = {}, others = [] } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pr-review-floor-')));
+  const file = finding.file || 'server/util/password.ts';
+  const candidates = [];
+  try {
+    const { code, calls } = await runPipeline({
+      diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,3 @@\n a\n+b\n+c\n${CODE_DIFF}`, // код рядом: PR из одного .conf роутер не отдаёт модели
+      reviews: [{
+        model: 'moa', summary: '', verdict: 'comment',
+        findings: [{ line: 2, severity: 'minor', title: ANY_PASSWORD, body: 'b', confidence: 0.9, model: 'moa', ...finding, file },
+          ...others.map((f) => ({ file, body: 'b', confidence: 0.9, model: 'moa', ...f }))],
+      }],
+      observabilityDir: root,
+      verifyFindings: async (list) => {
+        candidates.push(...list.map((f) => ({ title: f.title, severity: f.severity })));
+        return list.flatMap((f, i) => {
+          const d = typeof decision === 'function' ? decision(f) : decision;
+          return d ? [{ candidateIndex: i, decision: d, reason: 'r' }] : [];
+        });
+      },
+      env: { REVIEW_MODE: 'moa', REVIEW_VERIFIER: '1', REVIEW_EXPORT: '1', REVIEW_EXPORT_DIR: root, ...env },
+    });
+    const events = (await readFile(join(root, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    const { findings } = JSON.parse(await readFile(join(root, 'orakul-ai-review.json'), 'utf8'));
+    return {
+      code, candidates, exported: findings[0], event: events.find((r) => r.type === 'severity_raised'),
+      inline: calls.postReview.flatMap((p) => p.inline).map((c) => c.body).join('\n'),
+    };
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+for (const [name, finding, rule] of [
+  ['#624, любой пароль', {}, 'any_credential'],
+  ['#661, Storybook без входа', { file: 'deploy/nginx-storybook.conf', title: 'Каталог Storybook открыт в интернет без аутентификации' }, 'open_access'],
+]) {
+  test(`access floor (RFC 26): ${name} — minor поднят до major, после verified блокирует`, { skip: skipNoFloor }, async () => {
+    const r = await runFloor(finding);
+    assert.equal(r.code, 1);
+    assert.equal(r.candidates[0].severity, 'major', 'verifier судит уже поднятую находку');
+    assert.deepEqual([r.exported.severity, r.exported.severityRaisedFrom], ['major', 'minor']);
+    assert.equal(r.event.count, 1);
+    assert.deepEqual([r.event.findings[0].rule, r.event.findings[0].from], [rule, 'minor']);
+    assert.match(r.inline, /Поднято с minor до major/);
+  });
+}
+
+test('access floor (RFC 26): без claims жюри major не теряется — strict-понижение не вердикт', { skip: skipNoFloor }, async () => {
+  const r = await runFloor({ severity: 'major' });
+  assert.deepEqual([r.code, r.exported.severity, r.exported.refutationStatus], [1, 'major', undefined]);
+});
+
+test('access floor (RFC 26): подъём сам не блокирует', { skip: skipNoFloor }, async () => {
+  const downgraded = await runFloor({}, { decision: 'downgrade' });
+  assert.deepEqual([downgraded.code, downgraded.exported.severity, downgraded.exported.severityRaisedFrom], [0, 'minor', 'minor']);
+  assert.doesNotMatch(downgraded.inline, /Поднято с/);
+  const unsure = await runFloor({ confidence: 0.7 });
+  assert.deepEqual([unsure.code, unsure.exported.severity], [0, 'major'], 'confidence ниже порога');
+  // нестрогий verifier промолчал о поднятой, но ответил о другой: обычный major прошёл бы в гейт
+  const silent = await runFloor({}, {
+    decision: (f) => (f.title === ANY_PASSWORD ? null : 'rejected'),
+    env: { REVIEW_VERIFIER_STRICT: '0' },
+    others: [{ line: 3, severity: 'major', title: 'null deref', advisorClaims: [{ role: 'security', status: 'verified', reason: 'r' }] }],
+  });
+  assert.deepEqual([silent.code, silent.exported.severity], [0, 'major'], 'без verified не блокирует');
+});
+
+test('access floor (RFC 26): minor в REVIEW_BLOCK_ON без вердикта блокирует, как до подъёма', { skip: skipNoFloor }, async () => {
+  const claims = [{ role: 'security', status: 'verified', reason: 'r' }];
+  const r = await runFloor({ advisorClaims: claims }, {
+    decision: (f) => (f.title === ANY_PASSWORD ? null : 'rejected'),
+    env: { REVIEW_BLOCK_ON: 'critical,major,minor', REVIEW_VERIFIER_STRICT: '0' },
+    others: [{ line: 3, severity: 'major', title: 'null deref', advisorClaims: claims }],
+  });
+  assert.deepEqual([r.code, r.exported.severity, r.event], [1, 'minor', undefined]);
+});
+
+test('access floor (RFC 26): не поднимается — понижено жюри, обычное замечание, флаг, нет verifier\'а', { skip: skipNoFloor }, async () => {
+  for (const [finding, env] of [
+    [{ advisorClaims: [{ role: 'security', status: 'downgraded', reason: 'r' }] }, {}],
+    [{ title: 'Пароль пишется в лог' }, {}],
+    [{}, { REVIEW_ACCESS_FLOOR: '0' }],
+    [{}, { REVIEW_VERIFIER: '0' }],
+  ]) {
+    const r = await runFloor(finding, { env });
+    assert.deepEqual([r.code, r.event, r.exported.severityRaisedFrom], [0, undefined, undefined], JSON.stringify([finding, env]));
+  }
 });
 
 const FOO = 'export function foo(a: number) {\n  return a;\n}\n';

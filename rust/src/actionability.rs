@@ -421,6 +421,13 @@ pub fn finding_block(f: &Value) -> String {
     } else {
         String::new()
     };
+    // RFC 26 (rust-owned): модель поставила ниже — читатель видит, почему здесь major.
+    let raised = match f.get("severityRaisedFrom").and_then(Value::as_str) {
+        Some(from) if severity_of(f) == Some("major") => {
+            format!("\n\n<sub>⬆️ Поднято с {from} до major: обход входа или открытый доступ.</sub>")
+        }
+        _ => String::new(),
+    };
     let sug = if js_truthy(f.get("suggestion").unwrap_or(&Value::Null)) {
         format!("\n\n```suggestion\n{}\n```", js_to_string(f.get("suggestion").unwrap()))
     } else {
@@ -430,7 +437,7 @@ pub fn finding_block(f: &Value) -> String {
         Some(v) if js_truthy(v) => js_to_string(v),
         _ => String::new(),
     };
-    format!("{head}\n\n{body}{sug}{why}")
+    format!("{head}\n\n{body}{sug}{why}{raised}")
 }
 
 #[derive(Debug, Serialize)]

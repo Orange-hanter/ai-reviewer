@@ -265,6 +265,9 @@ test('configFingerprint: выключенные карточки отпечат�
   const callees = (v) => configFingerprint({ limits: { chunkBytes: 1 }, verifier: { callees: v, calleesMaxChars: 5 } });
   assert.equal(callees(false), callees(undefined));
   assert.notEqual(callees(true), callees(false));
+  const floor = (accessFloor, enabled) => configFingerprint({ gate: { accessFloor }, verifier: { enabled } });
+  assert.notEqual(floor(true, true), floor(false, true), 'RFC 26');
+  assert.equal(floor(true, false), floor(false, false), 'без verifier подъёма нет');
 });
 
 const DIFF = `diff --git a/foo.ts b/foo.ts

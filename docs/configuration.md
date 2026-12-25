@@ -3,7 +3,7 @@ type: guide
 status: active
 owner: ai-reviewer
 source_of_truth: true
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 ---
 
 # Конфигурация
@@ -147,6 +147,7 @@ pr-review-structure-mcp                     # stdio MCP structure-контура
 | `REVIEW_VERIFIER_CALLEES` | `0` | Блок «Referenced code» во входе verifier'а ([RFC 25](../proposals/25-verifier-callees.md)): тела функций, от которых зависит находка, и строки `.use(…)`, где подключён её маршрут. Нужен Rust-бинарь `diff`; строки подключения — ещё и граф. Файлы вне PR читаются с той же защитой, что файлы PR. Не найдено или не прочитано → блок короче, вердикт решается как раньше. Прирост входа — в среднем около 1400 символов на кандидата; что собрано, пишет событие `verifier_callees`. Включённый флаг входит в отпечаток конфигурации инкрементального прогона; файл, чью находку verifier снял или понизил по коду другого файла, ревьюится каждый прогон |
 | `REVIEW_VERIFIER_CALLEES_MAX_CHARS` | `12000` | Предел этого блока на один вызов verifier'а, символов. На кандидата — не больше 4000, на тело — 60 строк |
 | `REVIEW_VERIFIER_STRICT` | `1` | Нет вердикта → находка понижается до minor. Сбой verifier'а (исключение, ни одного валидного вердикта, тайм-бюджет) — находки уровня блока получают `verifierStatus: unavailable`, исход прогона — по `REVIEW_LLM_REQUIRED` (RFC 18). `0` — находка без вердикта остаётся как есть, сбой verifier'а гейт не трогает |
+| `REVIEW_ACCESS_FLOOR` | `1` | Обход входа и открытый доступ — не ниже major ([RFC 26](../proposals/26-access-severity-floor.md)). Находка `minor`/`nit`, чей заголовок говорит, что проверка принимает любые данные входа, ресурс открыт без входа или проверку прав можно обойти, становится `major` и идёт к verifier'у. Блокирует её только `verified` при confidence ≥ `REVIEW_CONFIDENCE_MIN`, в том числе при `REVIEW_VERIFIER_STRICT=0`. Понижение жюри по существу остаётся в силе. Severity, уже входящая в `REVIEW_BLOCK_ON`, не поднимается. Без verifier'а и без Rust-бинаря `findings` не действует. `0` — откат |
 
 ## Инкрементальный прогон
 
@@ -351,11 +352,11 @@ rename-only, бинарь), не выбрасываются никогда.
 | `REVIEW_PRICE_JSON` | — | Цены моделей `{"<model>":{"in":$/1M,"out":$/1M}}`; ключ `*` или `default` — для остальных моделей. Задан → в `efficiencyMetrics` события `run_end` появляется `cost_usd`; битый JSON ≡ не задано |
 | `REVIEW_REASONING_STICKY` | `1` | Секция reasoning в sticky |
 
-### Поля артефакта (`version: 3`)
+### Поля артефакта (`version: 4`)
 
 Артефакт `<toolName>.json` — машинный вывод прогона для внешнего потребителя
 (cod-doc ingest, оркестратор swarm); собирается в [`lib/export.mjs`](../lib/export.mjs),
-`EXPORT_VERSION = 3`. Необязательные поля (`router`, `verdict`, `llmFailed`, `fp`, `prescan`…) без значения
+`EXPORT_VERSION = 4`. Необязательные поля (`router`, `verdict`, `llmFailed`, `fp`, `prescan`…) без значения
 в JSON отсутствуют, а не пустые.
 
 Верхний уровень:
@@ -373,7 +374,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `counts`, `total` | Число находок по severity и всего |
 | `findings`, `blockers` | Находки, формат ниже |
 | `reasoning` | Выдержки рассуждений advisors |
-| `verifier`, `refutation` | Статистика Pass B и refutation; `verifier.bySource` — вердикты отдельно по `blast-radius` и `llm` (RFC 21), `refutation.skippedBlast` — blast-находки, которые refutation пропустил |
+| `verifier`, `refutation` | Статистика Pass B и refutation; `verifier.bySource` — вердикты отдельно по `blast-radius` и `llm` (RFC 21), `verifier.realigned` и `verifier.misplaced` — вердикты, чей номер не сошёлся с названным местом кандидата: перенесены к нему и отброшены (BLV-015, только при сдвиге, только с Rust-бинарём `verifier`); `refutation.skippedBlast` — blast-находки, которые refutation пропустил |
 | `blast` | `{symbols_total, symbols_resolved, affected_nonempty, graph_status, skip_reason, affected_files, confidence, cross_community}` |
 | `swarm` | Контракт для оркестратора — [swarm.md](swarm.md) |
 | `prescan` | `{findings, scanned, skipped, byTool, error}` |
@@ -388,6 +389,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `verifierStatus` | `verified` / `rejected` / `downgraded` / `unverified` / `overflow` — вердикт Pass B |
 | `actionabilityScore` | Сумма весов сигналов доказуемости; есть у **каждой** находки |
 | `actionabilityPromoted` | Advisory, поднятая в строку по доказуемости (не блокер) |
+| `severityRaisedFrom` | v4: `minor` или `nit` — severity до подъёма до `major` ([RFC 26](../proposals/26-access-severity-floor.md)); остаётся, даже если verifier потом понизил находку. То же — событие `severity_raised` в JSONL observability, с правилом |
 | `wouldBlockBlast` | v3: blast-находка, которую гейт заблокировал бы, но `REVIEW_BLAST_VERIFY=shadow` (RFC 21); то же — событие `blast_would_block` в JSONL observability |
 | `prescan`, `consensusBlock`, `refutationStatus`, `advisorClaims` | Откуда находка и что с ней сделали жюри и линтеры; элемент `advisorClaims` — `{role, status, reason}` (`reason` ≤ 200) |
 
