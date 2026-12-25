@@ -3,7 +3,7 @@ type: design
 status: active
 owner: ai-reviewer
 source_of_truth: true
-last_updated: 2026-11-02
+last_updated: 2026-12-26
 ---
 
 # 22 — Английский вход и выход LLM

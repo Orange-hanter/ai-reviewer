@@ -4,12 +4,12 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-12-25
+last_updated: 2026-12-26
 ---
 
 # 🧭 Project Navigator: ai-reviewer
 
-> 📊 Meta: `{"version": "0.8.5", "last_updated": "2026-12-25", "context_depth": "L0", "repo": "/Users/dakh/Git/_my/ai-reviewer"}`
+> 📊 Meta: `{"version": "0.9.0", "last_updated": "2026-12-26", "context_depth": "L0", "repo": "/Users/dakh/Git/_my/ai-reviewer"}`
 
 > L0 для агента. Истина по гейту — architecture. Журнал разработки — `docs/dev/journal.md`. RFC — `proposals/`.
 
@@ -174,7 +174,7 @@ graph TD
 
 ```json
 {
-  "next_step": "gold A/B v0.8.1 ↔ main, затем релиз 0.9.0; дальше gate-judge: секция B (история в футере)",
+  "next_step": "пин v0.9.0 в Orakul и сравнение REVIEW_VERIFIER_CALLEES (RFC 25); дальше gate-judge: секция B (история в футере)",
   "required_input": "",
   "blocked_by": []
 }
