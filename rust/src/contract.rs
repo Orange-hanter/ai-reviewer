@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use indexmap::IndexMap;
 use regex::Regex;
 
-mod lex;
+pub(crate) mod lex;
 
 use lex::{is_word, lex, Lang};
 

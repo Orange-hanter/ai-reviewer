@@ -9,6 +9,7 @@
 //! после порта diff/findings из lib/*.mjs.
 
 pub mod actionability;
+pub mod callees;
 pub mod config;
 pub mod contract;
 pub mod diff;

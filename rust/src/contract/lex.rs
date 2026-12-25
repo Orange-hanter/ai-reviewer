@@ -295,6 +295,18 @@ fn balanced(part: &[char]) -> bool {
     depth == 0
 }
 
+/// Может ли `<` открыть тег; `before` — предшествующий код с конца. Вплотную после имени это
+/// сравнение или аргументы типа.
+fn opens_tag(before: impl Iterator<Item = char>) -> bool {
+    let word: Vec<char> = before.take_while(|&ch| is_word(ch)).take(12).collect();
+    let word: String = word.iter().rev().collect();
+    matches!(
+        word.as_str(),
+        "" | "return" | "default" | "case" | "else" | "yield" | "await" | "do" | "in" | "of" | "typeof" | "void" | "delete"
+            | "throw" | "new" | "extends" | "instanceof"
+    )
+}
+
 struct Out {
     text: String,
     top: Vec<bool>,
@@ -323,17 +335,6 @@ impl Out {
             self.jsx = self.jsx && !self.open.is_empty();
         }
         Some(())
-    }
-
-    /// Может ли `<` открыть тег. Вплотную после имени это сравнение или аргументы типа.
-    fn opens_tag(&self) -> bool {
-        let word: Vec<char> = self.text.chars().rev().take_while(|&ch| is_word(ch)).take(12).collect();
-        let word: String = word.iter().rev().collect();
-        matches!(
-            word.as_str(),
-            "" | "return" | "default" | "case" | "else" | "yield" | "await" | "do" | "in" | "of" | "typeof" | "void" | "delete"
-                | "throw" | "new" | "extends" | "instanceof"
-        )
     }
 
     fn literal(&mut self, part: &[char]) {
@@ -422,7 +423,7 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
                     }
                 }
             }
-            '<' if lang == Lang::Jsx && out.opens_tag() => {
+            '<' if lang == Lang::Jsx && opens_tag(out.text.chars().rev()) => {
                 if !out.open.contains(&'{') {
                     return None;
                 }
@@ -444,4 +445,140 @@ pub fn lex(text: &str, lang: Lang) -> Option<Lexed> {
         }
     }
     out.open.is_empty().then_some(Lexed { text: out.text, top: out.top })
+}
+
+/// Тот же текст, где символы комментариев заменены пробелом, а литералов — U+E000; переводы строк и
+/// номера символов в строке прежние. Нужен, чтобы закомментированное объявление или строка внутри
+/// шаблона не сошли за код (RFC 25). `None` — границу литерала не определить; правила сомнений те
+/// же, что у `lex`, но парность скобок не требуется.
+pub fn mask(text: &str, lang: Lang) -> Option<String> {
+    const LITERAL: char = '\u{E000}';
+    let c: Vec<char> = text.chars().collect();
+    // Одиночный `\r` кончает строку (и `//`) для языка, но не для диффа.
+    let lone_cr = |i: usize| c[i] == '\r' && c.get(i + 1) != Some(&'\n');
+    if (0..c.len()).any(|i| matches!(c[i], '\u{2028}' | '\u{2029}' | '\u{c}') || lone_cr(i)) {
+        return None;
+    }
+    let mut out: Vec<char> = Vec::with_capacity(c.len());
+    // глубина `{}`, был ли внутри неё тег, есть ли в строке неясный `/`
+    let (mut depth, mut jsx, mut doubt) = (0i64, false, false);
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        let next = c.get(i + 1).copied();
+        let line_end = || c[i..].iter().position(|&ch| ch == '\n').map_or(c.len(), |n| i + n);
+        let comment = match (lang, ch, next) {
+            (Lang::Py, '#', _) => Some(line_end()),
+            (Lang::Py, ..) => None,
+            (_, '/', Some('/')) => Some(line_end()),
+            (_, '/', Some('*')) => Some(i + 4 + c[i + 2..].windows(2).position(|w| w == ['*', '/'])?),
+            _ => None,
+        };
+        let mut fill = ' ';
+        let end = if let Some(end) = comment {
+            let in_text = jsx && out.iter().rev().find(|ch| !ch.is_whitespace()) != Some(&'{');
+            if in_text && c[i..end].iter().any(|ch| matches!(ch, '{' | '<')) {
+                return None;
+            }
+            Some(end)
+        } else {
+            fill = LITERAL;
+            let end = match ch {
+                '"' | '\'' if lang == Lang::Py => Some(py_string_end(&c, i, 0)?),
+                '"' | '\'' => match string_end(&c, i) {
+                    Ok(end) => Some(end),
+                    // Апостроф в тексте JSX. После `=` это многострочный атрибут, после скобки или
+                    // оператора — код: приняв такую кавычку за текст, увидели бы код внутри литерала.
+                    Err(_) if jsx && !out.iter().rev().find(|ch| !ch.is_whitespace()).is_some_and(|ch| "=([{,:;?!&|+".contains(*ch)) => None,
+                    Err(_) => return None,
+                },
+                '`' if doubt => return None,
+                '`' if lang != Lang::Py => Some(template_end(&c, i, 0, lang)?),
+                '/' if lang != Lang::Py => {
+                    if c.len() - i > MAX_SLASH_LINE && !c[i..i + MAX_SLASH_LINE].contains(&'\n') {
+                        return None;
+                    }
+                    if jsx && jsx_tag_slash(&c, i) {
+                        None
+                    } else {
+                        match slash(out.iter().rev().copied(), &c, i)? {
+                            Slash::Regex(end) => Some(end),
+                            Slash::Division => None,
+                            Slash::Unsure => {
+                                doubt = true;
+                                None
+                            }
+                        }
+                    }
+                }
+                '<' if lang == Lang::Jsx && opens_tag(out.iter().rev().copied()) => {
+                    // Ниже нуля — граница кода потеряна раньше; обнулять счёт нельзя, это скрыло бы сбой.
+                    if depth <= 0 {
+                        return None;
+                    }
+                    jsx = true;
+                    None
+                }
+                _ => None,
+            };
+            if end.is_some_and(|end| jsx && c[i..end].iter().any(|ch| matches!(ch, '{' | '<' | '\\'))) {
+                return None;
+            }
+            end
+        };
+        if let Some(end) = end {
+            out.extend(c[i..end].iter().map(|&ch| if ch == '\n' { ch } else { fill }));
+            i = end;
+            continue;
+        }
+        match ch {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            '\n' => {
+                doubt = false;
+                jsx = jsx && depth > 0;
+            }
+            _ => {}
+        }
+        out.push(ch);
+        i += 1;
+    }
+    Some(out.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_keeps_lines_and_columns() {
+        let text = "a('é', /x`/); // `\r\n/* b\n*/ c(`\n${d}`);\n";
+        let out = mask(text, Lang::Ts).unwrap();
+        assert_eq!(out.chars().count(), text.chars().count());
+        let lines: Vec<String> = out.split('\n').map(|l| l.replace('\u{E000}', "·")).collect();
+        assert_eq!(lines, ["a(···, ····);      ", "    ", "   c(·", "·····);", ""]);
+        assert_eq!(mask("x = 1  # it's\ny = \"\"\"\n# z\n\"\"\"\n", Lang::Py).unwrap().replace('\u{E000}', "·"), "x = 1        \ny = ···\n···\n···\n");
+    }
+
+    #[test]
+    fn mask_refuses_when_jsx_text_could_open_a_literal() {
+        let page = |text: &str| format!("export function P() {{\n  return <p>{text}</p>;\n}}\n");
+        let ok = mask(&page("don't {/* <b> */}<br /> http://x"), Lang::Jsx);
+        assert!(ok.is_none(), "`//` до закрывающего тега: {ok:?}");
+        assert!(mask(&page("don't {/* <b> */}<br />"), Lang::Jsx).is_some());
+        for text in ["`", "// {/*", "' {/* '", "/* <b> */", "` {x} `"] {
+            assert!(mask(&page(text), Lang::Jsx).is_none(), "{text}");
+        }
+        for quote in ["</p><p title=\"\n  function check() {\n  }\n\">", "</p><p title= '\n  }\n'>", "{f(\"x}", "{a ? 'x}"] {
+            assert!(mask(&page(quote), Lang::Jsx).is_none(), "кавычка в коде или атрибуте: {quote}");
+        }
+        for quote in ["it's", "\"long\n  quote\"", "a{b}'s"] {
+            assert!(mask(&page(quote), Lang::Jsx).is_some(), "кавычка в тексте: {quote}");
+        }
+        assert!(mask(&format!("}}\n{}", page("x")), Lang::Jsx).is_none(), "лишняя закрывающая скобка");
+        assert!(mask("a(); // x\r/*\nb();\n*/\n", Lang::Ts).is_none(), "одиночный CR кончает `//`");
+        assert!(mask("a(); // x\r\nb();\r\n", Lang::Ts).is_some());
+        assert!(mask("const a = `;\n", Lang::Ts).is_none());
+        assert!(mask("const a = 1; /* x\n", Lang::Ts).is_none());
+    }
 }

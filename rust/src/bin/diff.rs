@@ -13,6 +13,7 @@
 //!   extractChangedSymbols  {text, maxSymbols?}          → string[]
 //!   collectBlastSymbols    {changedText, contentMap?, maxSymbols?, diff?} → string[]
 //!   classifyBlastSymbols   {diff, contentMap?, symbols}  → {имя: unchanged|added|body|unknown|signature}
+//!   calleeContext          {candidates, files, known, importers, margin, maxChars} → {text, metrics, needs}
 //!   splitSegmentByHunks    {seg, maxBytes}              → string[]
 //!   buildChunks            {annotated, contentMap?, limits} → Chunk[]
 
@@ -22,6 +23,7 @@ use anyhow::{bail, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use ai_reviewer::callees::{callee_context, Input as CalleeInput};
 use ai_reviewer::contract::classify_symbols;
 use ai_reviewer::diff::{
     build_chunks, changed_anchor_lines, collect_blast_symbols, extract_changed_symbols, parse_diff, parse_diff_git_path,
@@ -107,6 +109,10 @@ fn run() -> Result<()> {
                 .context("аргумент 'symbols' должен быть массивом строк")?;
             let changes = classify_symbols(arg_str("diff")?, Some(&content_map), &symbols);
             Value::Object(changes.into_iter().map(|(k, c)| (k, json!(c.as_str()))).collect())
+        }
+        "calleeContext" => {
+            let input: CalleeInput = serde_json::from_value(v.clone()).context("аргументы calleeContext")?;
+            serde_json::to_value(callee_context(&input))?
         }
         "splitSegmentByHunks" => {
             json!(split_segment_by_hunks(arg_str("seg")?, arg_usize("maxBytes", 0)?))

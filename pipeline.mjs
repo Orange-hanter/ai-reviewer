@@ -16,6 +16,7 @@ import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
 import { routeFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
 import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, exportedUnderOtherName } from './lib/context-window.mjs';
+import { collectCallees } from './lib/callees.mjs';
 import {
   buildSymbolCards, createLineReader, selectChunkCards, symbolCardsHashInput, symbolCardsOutcome, isAbsenceClaim,
 } from './lib/symbol-cards.mjs';
@@ -182,7 +183,7 @@ function markVerifierUnavailable(findings, pending, reason, log, obs) {
 async function runVerifierStage(allFindings, {
   engine, gate, verifier, deadline, contentMap, annotated, blastBlocks, pr, changedFilesSection,
   actionability, actionabilityCtx, files, symbolCardsByPath = null, limits = {},
-  readOutside = null,
+  readOutside = null, graphIndex = null, appDir = '',
 }, log, obs) {
   let empty = { findings: allFindings, stats: null, unavailable: null };
   if (!verifier.enabled) return empty;
@@ -345,12 +346,30 @@ async function runVerifierStage(allFindings, {
       }).cards
       : [];
     if (verifierCards.length) log(`verifier: карточек символов ${verifierCards.length}`);
+    // Код, от которого зависят находки (RFC 25): ложное «проверки нет» опровергает проверка в
+    // другом файле. Blast-кандидат судится по строке вызова (RFC 21), ему это не нужно. Любой
+    // сбой — блока нет, вердикт решается как раньше.
+    const callees = verifier.callees && readOutside
+      ? await collectCallees(batch.flatMap((c, index) => (c.source === BLAST_FINDING_SOURCE || !c.file || !(c.line > 0) ? []
+        : [{ index, file: c.file, line: Number(c.line), title: String(c.title || ''), body: String(c.body || '') }])), {
+        read: readOutside, graphIndex, appDir, margin: verifier.contextMargin, maxChars: verifier.calleesMaxChars,
+      }).catch((e) => { log(`verifier: код вызываемых функций не собран — ${e.message}`); return null; })
+      : null;
+    if (callees) {
+      const m = callees.metrics;
+      log(`verifier: код вызываемых функций${tag} — тел ${m.bodies}, подключений маршрутов ${m.mounts}, ${m.chars} симв.; не влезло ${m.dropped}, не найдено ${m.unresolved}`);
+      obs.logEvent('verifier_callees', { batch: i, ...m });
+      if (callees.text) judgedByOtherFiles.push(...batch);
+    }
     return engine.verifyFindings(batch, {
       annotated: annotatedScoped, fileContents, blastBlocks, pr, changedFilesSection,
       ...(verifierCards.length ? { symbolCards: verifierCards } : {}),
+      ...(callees?.text ? { referencedCode: callees.text } : {}),
     });
   }
 
+  /** Кандидаты батчей, где verifier видел код из других файлов (RFC 25). */
+  const judgedByOtherFiles = [];
   // Сначала все вызовы, потом одно применение: applyVerifierVerdicts мутирует находки, и
   // сбой посреди батчей не должен оставить набор наполовину применённым.
   const sent = [];
@@ -448,7 +467,12 @@ async function runVerifierStage(allFindings, {
     });
   }
   logFindingsStage(obs, 'after_verifier', applied.findings);
-  return { findings: applied.findings, stats: applied.stats, unavailable: tailUnavailable };
+  // Находка снята или понижена, когда судья видел чужой файл: уйдёт оттуда защита — дифф файла
+  // находки не изменится, и перенос оставил бы её снятой. Такие файлы ревьюятся каждый прогон.
+  const recheckPaths = judgedByOtherFiles
+    .filter((f) => f.verifierStatus === 'rejected' || f.verifierStatus === 'downgraded')
+    .map((f) => f.file);
+  return { findings: applied.findings, stats: applied.stats, unavailable: tailUnavailable, recheckPaths };
 }
 
 /** Публикует inline и чистит устаревшие только после успешного post. */
@@ -527,7 +551,7 @@ export function createReviewPipeline(cfg, deps = {}) {
   const telegramNotifier = deps.notifyTelegram ?? notifyTelegram;
   const repoFiles = deps.repoFiles ?? (() => listRepoFiles());
   // Файл вызывающего кода blast-кандидата (RFC 21) — вне PR, читается отдельно от contentMap.
-  const readOutside = deps.readOutsideFile ?? ((path) => readOutsideFile(path, log));
+  const readOutside = deps.readOutsideFile ?? ((path, opts) => readOutsideFile(path, log, opts));
   // Строки файла рабочего дерева для карточек символов (RFC 14); в тестах — подмена.
   const readLines = deps.readLines ?? createLineReader();
 
@@ -1072,6 +1096,8 @@ export function createReviewPipeline(cfg, deps = {}) {
       // Сбой, а не тайм-бюджет: хоть одна модель упала на этом чанке. Перезапуск лечит —
       // поэтому это degraded по REVIEW_LLM_REQUIRED; пропуск по тайм-бюджету — заметка (см. note).
       const failedUncovered = uncoveredChunks.filter((ci) => ok.some((r) => (r.failedChunks || []).includes(ci)));
+      /** Файлы, чьи находки verifier снял по коду других файлов (RFC 25). */
+      let recheckPaths = [];
       const uncoveredPaths = new Set(uncoveredChunks.flatMap((ci) => chunks[ci]?.paths || []));
       if (failedUncovered.length) {
         log(`покрытие: ${failedUncovered.length} из ${chunks.length} частей не отревьюены из-за сбоя модели`, [...new Set(failedUncovered.flatMap((ci) => chunks[ci]?.paths || []))]);
@@ -1245,12 +1271,13 @@ export function createReviewPipeline(cfg, deps = {}) {
                 files,
                 symbolCardsByPath: symbolCards?.byPath ?? null,
                 limits,
-                readOutside,
+                readOutside, graphIndex, appDir: cfg.profile?.layout?.appDir || '',
               }, log, obs)
             : { findings: currentFindings, stats: null, unavailable: null };
           currentFindings = verifierStage.findings;
           const verifierStats = verifierStage.stats;
           const verifierUnavailable = verifierStage.unavailable;
+          recheckPaths = verifierStage.recheckPaths ?? [];
 
           // Перенесённые находки подмешиваем ПОСЛЕ refutation и verifier — намеренно.
           // Обе стадии они уже прошли в том прогоне, где были найдены, и принесли свои
@@ -1369,10 +1396,11 @@ export function createReviewPipeline(cfg, deps = {}) {
             .filter((f) => f.verifierStatus === 'unavailable' || f.verifierStatus === 'overflow')
             .map((f) => f.file),
           ...uncoveredPaths,
+          ...recheckPaths,
         ]);
         const carryable = allFindings.filter((f) => !f.prescan && f.source !== BLAST_FINDING_SOURCE
           && !unverifiedPaths.has(f.file));
-        if (unverifiedPaths.size) log(`инкрементальность: ${unverifiedPaths.size} файл(ов) с непроверенными verifier'ом находками — в следующем прогоне ревьюятся заново`);
+        if (unverifiedPaths.size) log(`инкрементальность: ${unverifiedPaths.size} файл(ов) с непроверенными verifier'ом находками или с вердиктом по коду других файлов — в следующем прогоне ревьюятся заново`);
         await writeIncrementalState(cfg.incremental.stateFile, {
           pr: pr.number,
           headSha,

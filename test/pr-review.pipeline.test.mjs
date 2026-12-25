@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { defaultRustBin } from '../lib/rust-bin.mjs';
 
 const { createReviewPipeline, loadReviewConfig, runGateResolution, MARKERS } = await import('../index.mjs');
+const { buildGraphIndex } = await import('../lib/graphify.mjs');
 
 const ENV = {
   OLLAMA_API_KEY: 'k',
@@ -941,6 +942,91 @@ async function runBlastChange({ before, after, caller }) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+// RFC 25: случай Orakul #1186 — «нет rate limit», а он подключён в другом файле.
+async function runCallees(env, { broken = false } = {}) {
+  const FILES = {
+    'server/telemetry.ts': "import { parseBatch } from './body.js';\nexport function register(app) {\n  app.post('/api/pos/telemetry', async (req, res) => {\n    res.json(parseBatch(req.body));\n  });\n}",
+    'server/body.ts': 'export function parseBatch(raw) {\n  if (!Array.isArray(raw)) throw new Error("bad");\n  return raw;\n}',
+    'server.ts': "import * as telemetry from './server/telemetry.js';\napp.use('/api/pos/telemetry', rateLimit({ max: 120 }));\ntelemetry.register(app);",
+  };
+  const file = 'server/telemetry.ts';
+  const lines = FILES[file].split('\n');
+  const graphIndex = buildGraphIndex({
+    nodes: Object.keys(FILES).map((p) => ({ id: p, label: p.split('/').pop(), source_file: p })),
+    links: [{ source: 'server.ts', target: file, relation: 'imports_from' }],
+  });
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pr-review-callees-')));
+  const seen = [];
+  const reads = [];
+  try {
+    await runPipeline({
+      diff: `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,${lines.length - 1} +1,${lines.length} @@\n`
+        + lines.map((l, i) => `${i === 3 ? '+' : ' '}${l}`).join('\n'),
+      reviews: [{
+        model: 'm1', summary: '', verdict: 'request_changes',
+        findings: [{ file, line: 4, severity: 'major', title: 'No rate limit on telemetry', body: 'b', confidence: 0.9 }],
+      }],
+      observabilityDir: root,
+      graphify: { buildBlastRadius: async () => ({ blocks: [], metrics: {}, graphIndex }) },
+      verifyFindings: async (candidates, ctx) => {
+        seen.push(ctx);
+        return candidates.map((_, i) => ({ candidateIndex: i, decision: 'rejected', reason: 'r' }));
+      },
+      env: { REVIEW_VERIFIER: '1', REVIEW_INCREMENTAL_STATE: join(root, 'state.json'), ...env },
+      mutateDeps: (deps) => {
+        deps.readOutsideFile = async (path) => {
+          reads.push(path);
+          if (broken) throw new Error('EIO');
+          return FILES[path] ? `### ${path}\n\`\`\`\n${FILES[path]}\n\`\`\`` : null;
+        };
+      },
+    });
+    const events = (await readFile(join(root, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    const state = env.REVIEW_INCREMENTAL ? JSON.parse(await readFile(join(root, 'state.json'), 'utf8')) : null;
+    return { seen, reads, state, event: events.find((r) => r.type === 'verifier_callees') };
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test('callees (RFC 25): rate limit из другого файла попадает во вход verifier\'а', { skip: skipNoContract }, async () => {
+  const { seen, event } = await runCallees({ REVIEW_VERIFIER_CALLEES: '1' });
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].referencedCode, /2: app\.use\('\/api\/pos\/telemetry', rateLimit\(\{ max: 120 \}\)\);/);
+  assert.match(seen[0].referencedCode, /`parseBatch` — server\/body\.ts:1\nexport function parseBatch/);
+  assert.deepEqual([event.bodies, event.mounts, event.dropped, event.unresolved], [1, 1, 0, 0]);
+});
+
+test('callees (RFC 25): нечитаемый файл — не «нет файла», двойник рядом не подставляется', { skip: skipNoContract }, async () => {
+  const { collectCallees } = await import('../lib/callees.mjs');
+  const files = { 'src/a.ts': "import { guard } from './guard.js';\nguard();", 'src/guard.js': 'export function guard() {}' };
+  const run = (tsFile) => collectCallees([{ index: 0, file: 'src/a.ts', line: 2, title: 't', body: '' }], {
+    read: async (path) => {
+      if (path === 'src/guard.ts') return tsFile();
+      return files[path] ? `### ${path}\n\`\`\`\n${files[path]}\n\`\`\`` : null;
+    },
+  });
+  assert.match((await run(() => null)).text, /`guard` — src\/guard\.js:1/);
+  const hidden = await run(() => { throw new Error('symlink'); });
+  assert.deepEqual([hidden.text, hidden.metrics.unresolved], ['', 1]);
+});
+
+test('callees (RFC 25): находка снята по коду другого файла — её файл не считается просмотренным', { skip: skipNoContract }, async () => {
+  const on = await runCallees({ REVIEW_VERIFIER_CALLEES: '1', REVIEW_INCREMENTAL: '1' });
+  assert.deepEqual(Object.keys(on.state.hashes), []);
+  const off = await runCallees({ REVIEW_INCREMENTAL: '1' });
+  assert.deepEqual(Object.keys(off.state.hashes), ['server/telemetry.ts']);
+});
+
+test('callees (RFC 25): выключено — файлы не читаются; сбой чтения — вердикт как раньше', { skip: skipNoContract }, async () => {
+  const off = await runCallees({});
+  assert.deepEqual([off.reads, off.seen[0].referencedCode, off.event], [[], undefined, undefined]);
+  const broken = await runCallees({ REVIEW_VERIFIER_CALLEES: '1' }, { broken: true });
+  assert.equal(broken.seen.length, 1, 'verifier вызван');
+  assert.equal(broken.seen[0].referencedCode, undefined);
+  assert.equal(broken.event.bodies, 0);
+});
 
 const FOO = 'export function foo(a: number) {\n  return a;\n}\n';
 const CALLS_FOO = "import { foo } from '../foo';\nconst r = foo(1);";

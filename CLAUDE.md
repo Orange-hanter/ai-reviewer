@@ -138,7 +138,7 @@ specialist-merge, incremental) — только JS.
 потеряно». Разошедшиеся намеренно тексты помечаются в parity как rust-owned, а не
 подгоняются. Уже разошлись: каскад ретраев LLM (`rust/src/llm/cascade.rs`), системные
 промпты (`rust/src/prompt.rs`, английские; вывод модели тоже английский — RFC 22); только в Rust —
-`LLM_MODEL_SETTINGS`, `REVIEW_VERIFIER_FALLBACK_MODEL`, область квоты (`quota_scope`).
+`LLM_MODEL_SETTINGS`, `REVIEW_VERIFIER_FALLBACK_MODEL`, область квоты (`quota_scope`), код вызываемых функций для verifier'а (`rust/src/callees.rs`, RFC 25).
 `rust/parity/*.parity.mjs` (`npm run check:parity`) сверяют собранный бинарь с JS и без
 `cargo build` сходятся тривиально. Пороги латентности в тестах умножаются на
 `AI_REVIEWER_TEST_TIMING_SLACK` (`test/helpers/timing.mjs`; релизный смоук ставит `3`).
