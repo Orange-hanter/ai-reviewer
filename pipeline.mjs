@@ -1266,7 +1266,7 @@ export function createReviewPipeline(cfg, deps = {}) {
           // RFC 26: после refutation, иначе strict-правило вернуло бы minor; до отбора verifier'а.
           // Без verifier'а подъёма нет: блокирует такую находку только его подтверждение.
           if (ok.length && gate.accessFloor && verifier.enabled) {
-            const raised = raiseAccessFindings(currentFindings, { requireQuote: gate.requireQuote });
+            const raised = raiseAccessFindings(currentFindings, { requireQuote: gate.requireQuote, blockOn: gate.blockOn });
             if (raised.length) {
               log(`обход входа и открытый доступ: поднято до major — ${raised.length}`);
               obs.logEvent('severity_raised', {

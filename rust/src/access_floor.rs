@@ -119,8 +119,10 @@ fn is_test_or_docs(file: &str) -> bool {
 
 /// Какие находки поднять до major. Не поднимаются: prescan и blast-radius; пониженные жюри по
 /// существу; находка о чужом файле (`outOfChunk` — модель его не видела); при `require_quote` — без
-/// цитаты кода, иначе подъём обошёл бы правило «major без цитаты не принимается».
-pub fn raise_access_findings(findings: &[Value], require_quote: bool) -> Vec<Raise> {
+/// цитаты кода, иначе подъём обошёл бы правило «major без цитаты не принимается». Severity из
+/// `block_on` тоже: такая находка блокирует сама, а поднятой нужен ещё `verified` — подъём ослабил бы
+/// гейт. Кроме пониженной за отсутствие claims: её гейт уже не блокирует (RFC 23).
+pub fn raise_access_findings(findings: &[Value], require_quote: bool, block_on: &[Value]) -> Vec<Raise> {
     let text = |f: &Value, key: &str| f.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let flag = |f: &Value, key: &str| js_truthy(f.get(key).unwrap_or(&Value::Null));
     findings
@@ -133,6 +135,8 @@ pub fn raise_access_findings(findings: &[Value], require_quote: bool) -> Vec<Rai
                 || flag(f, "outOfChunk")
                 || text(f, "source") == BLAST_FINDING_SOURCE
                 || text(f, "refutationStatus") == "downgraded"
+                || (block_on.iter().any(|b| b.as_str() == Some(from.as_str()))
+                    && text(f, "refutationStatus") != "downgraded_no_claims")
                 || (require_quote && text(f, "quote").trim().is_empty())
                 || is_test_or_docs(&text(f, "file"))
             {
@@ -235,7 +239,7 @@ mod tests {
             v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             v
         };
-        let raised = |extra: Value, quote: bool| !raise_access_findings(&[f(extra)], quote).is_empty();
+        let raised = |extra: Value, quote: bool| !raise_access_findings(&[f(extra)], quote, &[]).is_empty();
         assert!(raised(json!({}), false));
         assert!(raised(json!({"severity": "nit"}), false));
         assert!(raised(json!({"refutationStatus": "downgraded_no_claims"}), false), "жюри не высказалось");
@@ -260,8 +264,13 @@ mod tests {
             assert!(!raised(skip.clone(), false), "{skip}");
         }
         assert!(!raised(json!({}), true), "major без цитаты при require_quote не принимается");
+        let tiers = [json!("major"), json!("minor")];
+        let count = |extra: Value| raise_access_findings(&[f(extra)], false, &tiers).len();
+        assert_eq!(count(json!({})), 0, "minor блокирует сам — подъём потребовал бы ещё и verified");
+        assert_eq!(count(json!({"severity": "nit"})), 1);
+        assert_eq!(count(json!({"refutationStatus": "downgraded_no_claims"})), 1);
         assert_eq!(
-            raise_access_findings(&[json!({"severity": "minor", "title": "typo"}), f(json!({"severity": "nit"}))], false),
+            raise_access_findings(&[json!({"severity": "minor", "title": "typo"}), f(json!({"severity": "nit"}))], false, &[]),
             [Raise { index: 1, rule: "any_credential", from: "nit".into() }]
         );
     }

@@ -21,7 +21,7 @@
 //!   resolveBlockers            {findings, gate, prescan?} → {mutations, prescanMutations, clusters, blockers, wouldBlock}
 //!   findingFingerprint         {text?, line}             → string
 //!   attachFingerprints         {findings, files?}         → [{index, fp}]
-//!   raiseAccessFindings        {findings, requireQuote?}  → [{index, rule, from}] (RFC 26)
+//!   raiseAccessFindings        {findings, requireQuote?, blockOn?} → [{index, rule, from}] (RFC 26)
 //!   filterStalePriorFindings   {priors, files}            → {kept, codeChanged, outOfDiff, staleLegacy, legacy}
 //!
 //! FP-regex-матчинг здесь отсутствует намеренно (JS lookahead в паттернах) —
@@ -81,6 +81,7 @@ fn run() -> Result<()> {
         "raiseAccessFindings" => json!(raise_access_findings(
             &findings_arg("findings")?,
             obj.get("requireQuote").and_then(Value::as_bool).unwrap_or(false),
+            &findings_arg("blockOn")?,
         )),
         "softConsensusForBlastCluster" => match soft_consensus_for_blast_cluster(&findings_arg("blockTier")?) {
             Some(b) => json!(b),

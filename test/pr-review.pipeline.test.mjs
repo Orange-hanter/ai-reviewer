@@ -1100,6 +1100,16 @@ test('access floor (RFC 26): подъём сам не блокирует', { ski
   assert.deepEqual([silent.code, silent.exported.severity], [0, 'major'], 'без verified не блокирует');
 });
 
+test('access floor (RFC 26): minor в REVIEW_BLOCK_ON без вердикта блокирует, как до подъёма', { skip: skipNoFloor }, async () => {
+  const claims = [{ role: 'security', status: 'verified', reason: 'r' }];
+  const r = await runFloor({ advisorClaims: claims }, {
+    decision: (f) => (f.title === ANY_PASSWORD ? null : 'rejected'),
+    env: { REVIEW_BLOCK_ON: 'critical,major,minor', REVIEW_VERIFIER_STRICT: '0' },
+    others: [{ line: 3, severity: 'major', title: 'null deref', advisorClaims: claims }],
+  });
+  assert.deepEqual([r.code, r.exported.severity, r.event], [1, 'minor', undefined]);
+});
+
 test('access floor (RFC 26): не поднимается — понижено жюри, обычное замечание, флаг, нет verifier\'а', { skip: skipNoFloor }, async () => {
   for (const [finding, env] of [
     [{ advisorClaims: [{ role: 'security', status: 'downgraded', reason: 'r' }] }, {}],
