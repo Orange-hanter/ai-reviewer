@@ -487,8 +487,9 @@ pub fn mask(text: &str, lang: Lang) -> Option<String> {
                 '"' | '\'' if lang == Lang::Py => Some(py_string_end(&c, i, 0)?),
                 '"' | '\'' => match string_end(&c, i) {
                     Ok(end) => Some(end),
-                    // апостроф в тексте JSX
-                    Err(_) if jsx => None,
+                    // Апостроф в тексте JSX. После `=` это многострочный атрибут, после скобки или
+                    // оператора — код: приняв такую кавычку за текст, увидели бы код внутри литерала.
+                    Err(_) if jsx && !out.iter().rev().find(|ch| !ch.is_whitespace()).is_some_and(|ch| "=([{,:;?!&|+".contains(*ch)) => None,
                     Err(_) => return None,
                 },
                 '`' if doubt => return None,
@@ -511,6 +512,7 @@ pub fn mask(text: &str, lang: Lang) -> Option<String> {
                     }
                 }
                 '<' if lang == Lang::Jsx && opens_tag(out.iter().rev().copied()) => {
+                    // Ниже нуля — граница кода потеряна раньше; обнулять счёт нельзя, это скрыло бы сбой.
                     if depth <= 0 {
                         return None;
                     }
@@ -567,6 +569,13 @@ mod tests {
         for text in ["`", "// {/*", "' {/* '", "/* <b> */", "` {x} `"] {
             assert!(mask(&page(text), Lang::Jsx).is_none(), "{text}");
         }
+        for quote in ["</p><p title=\"\n  function check() {\n  }\n\">", "</p><p title= '\n  }\n'>", "{f(\"x}", "{a ? 'x}"] {
+            assert!(mask(&page(quote), Lang::Jsx).is_none(), "кавычка в коде или атрибуте: {quote}");
+        }
+        for quote in ["it's", "\"long\n  quote\"", "a{b}'s"] {
+            assert!(mask(&page(quote), Lang::Jsx).is_some(), "кавычка в тексте: {quote}");
+        }
+        assert!(mask(&format!("}}\n{}", page("x")), Lang::Jsx).is_none(), "лишняя закрывающая скобка");
         assert!(mask("a(); // x\r/*\nb();\n*/\n", Lang::Ts).is_none(), "одиночный CR кончает `//`");
         assert!(mask("a(); // x\r\nb();\r\n", Lang::Ts).is_some());
         assert!(mask("const a = `;\n", Lang::Ts).is_none());
