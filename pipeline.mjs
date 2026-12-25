@@ -454,7 +454,9 @@ async function runVerifierStage(allFindings, {
     bySource[src][st] = (bySource[src][st] || 0) + 1;
   }
   applied.stats.bySource = bySource;
-  obs.logEvent('verifier', applied.stats);
+  // callees и pr — только в событии: по ним отчёт метрик сравнивает прогоны с кодом вызываемых
+  // функций и без него (RFC 25, шаг 2). В экспорт они не идут.
+  obs.logEvent('verifier', { ...applied.stats, pr: pr?.number ?? null, callees: Boolean(verifier.callees) });
   // RFC 21: по blast-находкам — что именно судил verifier и почему. Материал замера: без
   // строки и причины «rejected» нельзя отличить честный отказ от окна мимо вызова.
   const blastSent = sent.filter((f) => f.source === BLAST_FINDING_SOURCE);
@@ -598,6 +600,8 @@ export function createReviewPipeline(cfg, deps = {}) {
         exportResult: lastExport,
         wouldBlock,
         degraded: Boolean(extra.degraded),
+        // Router сам решил не звать LLM — это исход ревью, а не сбой (gold-раннер различает).
+        ...(extra.routed ? { routed: true } : {}),
         reason: extra.reason,
       };
     }
@@ -724,7 +728,7 @@ export function createReviewPipeline(cfg, deps = {}) {
           log(`=== DRY-RUN: router ${route.route} — LLM пропущен ===`);
           log('\n--- SUMMARY MARKDOWN ---\n' + md);
           finalObs = { exitCode: 0, route: route.route, wouldBlock: false, degraded: true };
-          return detailedResult(0, { wouldBlock: false, degraded: true, reason: `router ${route.route}` });
+          return detailedResult(0, { wouldBlock: false, degraded: true, routed: true, reason: `router ${route.route}` });
         }
         if (postCreds) {
           await github.deleteStaleInline().catch(() => {});
@@ -732,7 +736,7 @@ export function createReviewPipeline(cfg, deps = {}) {
           log(`router ${route.route}: sticky обновлён, LLM не вызывался`);
         }
         finalObs = { exitCode: 0, route: route.route, wouldBlock: false, degraded: true };
-        return detailedResult(0, { wouldBlock: false, degraded: true, reason: `router ${route.route}` });
+        return detailedResult(0, { wouldBlock: false, degraded: true, routed: true, reason: `router ${route.route}` });
       }
 
       const prepT0 = Date.now();
