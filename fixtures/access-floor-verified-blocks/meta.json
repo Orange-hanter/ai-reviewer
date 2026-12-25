@@ -1,0 +1,16 @@
+{
+  "id": "access-floor-verified-blocks",
+  "description": "RFC 26: minor об обходе входа поднят до major, verifier подтвердил → блок; обычный minor рядом не поднят",
+  "gate": {
+    "consensusMin": 1
+  },
+  "requiresRust": true,
+  "expected": {
+    "shouldBlock": true,
+    "blockerCount": 1,
+    "findingCount": 2,
+    "titles": [
+      "verifyPassword accepts any password when the stored hash is empty"
+    ]
+  }
+}

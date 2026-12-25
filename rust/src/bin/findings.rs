@@ -21,6 +21,7 @@
 //!   resolveBlockers            {findings, gate, prescan?} → {mutations, prescanMutations, clusters, blockers, wouldBlock}
 //!   findingFingerprint         {text?, line}             → string
 //!   attachFingerprints         {findings, files?}         → [{index, fp}]
+//!   raiseAccessFindings        {findings, requireQuote?}  → [{index, rule, from}] (RFC 26)
 //!   filterStalePriorFindings   {priors, files}            → {kept, codeChanged, outOfDiff, staleLegacy, legacy}
 //!
 //! FP-regex-матчинг здесь отсутствует намеренно (JS lookahead в паттернах) —
@@ -32,6 +33,7 @@ use anyhow::{bail, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use ai_reviewer::access_floor::raise_access_findings;
 use ai_reviewer::findings::{
     apply_prescan_block_policy, cluster_findings, dedupe_same_model_findings, filter_stale_prior_findings,
     finding_fingerprint, normalize_confidence, normalize_finding, resolve_blockers,
@@ -76,6 +78,10 @@ fn run() -> Result<()> {
             let (kept, dropped) = dedupe_same_model_findings(&findings_arg("findings")?);
             json!({ "kept": kept, "dropped": dropped })
         }
+        "raiseAccessFindings" => json!(raise_access_findings(
+            &findings_arg("findings")?,
+            obj.get("requireQuote").and_then(Value::as_bool).unwrap_or(false),
+        )),
         "softConsensusForBlastCluster" => match soft_consensus_for_blast_cluster(&findings_arg("blockTier")?) {
             Some(b) => json!(b),
             None => Value::Null,

@@ -1,0 +1,10 @@
+{
+  "verdicts": [
+    {
+      "candidateIndex": 0,
+      "decision": "downgrade",
+      "severity": "minor",
+      "reason": "stored hashes are validated on write"
+    }
+  ]
+}

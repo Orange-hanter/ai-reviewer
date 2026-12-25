@@ -1,0 +1,7 @@
+diff --git a/server/util/password.ts b/server/util/password.ts
+--- a/server/util/password.ts
++++ b/server/util/password.ts
+@@ -10,3 +10,4 @@
+ export function verifyPassword(password: string, stored: string) {
++  return timingSafeEqual(scryptSync(password, salt, expected.length), expected);
+ }

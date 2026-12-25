@@ -10,6 +10,12 @@ last_updated: 2026-12-24
 
 ## Unreleased
 
+- feat: обход входа и открытый доступ — не ниже major ([RFC 26](proposals/26-access-severity-floor.md)).
+  Модель ставила таким находкам minor, и merge они не останавливали. Теперь находка, чей заголовок
+  называет такой дефект, становится major и идёт к verifier'у; блокирует только его подтверждение.
+  На 1155 minor и nit из истории Orakul поднялось бы шесть, две из них — исправленные дыры.
+  `REVIEW_ACCESS_FLOOR=0` — откат. Экспорт v4: `severityRaisedFrom`; событие `severity_raised`.
+  Только с Rust-бинарём `findings`.
 - feat: verifier видит код, на который ссылается находка ([RFC 25](proposals/25-verifier-callees.md)):
   тела вызываемых функций и middleware маршрута из других файлов. Ложное «нет rate limit» или «нет
   проверки» получает прямое опровержение. `REVIEW_VERIFIER_CALLEES=1`, по умолчанию выключено:

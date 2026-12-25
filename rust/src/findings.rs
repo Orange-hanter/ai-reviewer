@@ -452,6 +452,11 @@ fn cluster_key(f: &Value) -> String {
     format!("{file}|{bucket}")
 }
 
+/// Severity поднята движком по RFC 26, а не названа моделью.
+fn is_raised(f: &Value) -> bool {
+    js_truthy(f.get("severityRaisedFrom").unwrap_or(&Value::Null))
+}
+
 /// Кластеризация по file|line-bucket (3-строчные бакеты) + гейт-логика.
 /// Мутации не применяются к входу — возвращаются отдельно (обёртка накладывает
 /// на исходные объекты, сохраняя семантику разделяемых ссылок в пайплайне).
@@ -468,6 +473,9 @@ pub fn cluster_findings(findings: &[Value], gate: &Gate) -> ClusterOutcome {
         let mut models: Vec<Value> = Vec::new();
         let mut model_seen: Vec<String> = Vec::new();
         let mut consensus_models: Vec<String> = Vec::new();
+        // RFC 26: поднятая находка голосует только за поднятые — чужому major она консенсуса не
+        // добавляет: модель сама ставила ей minor.
+        let mut raised_models: Vec<String> = Vec::new();
         for &i in group {
             let f = &findings[i];
             let model_key = serde_json::to_string(f.get("model").unwrap_or(&Value::Null)).unwrap();
@@ -480,15 +488,21 @@ pub fn cluster_findings(findings: &[Value], gate: &Gate) -> ClusterOutcome {
             if gate.in_block_on(sev)
                 && !is_downgraded(f)
                 && !gate.in_block_single(sev)
-                && !consensus_models.iter().any(|m| m == &model_key)
             {
-                consensus_models.push(model_key);
+                let votes = if is_raised(f) { &mut raised_models } else { &mut consensus_models };
+                if !votes.contains(&model_key) {
+                    votes.push(model_key);
+                }
             }
         }
-        let consensus_tier = match gate.consensus_min {
-            Some(min) => consensus_models.len() as f64 >= min,
+        let reaches = |votes: usize| match gate.consensus_min {
+            Some(min) => votes as f64 >= min,
             None => false, // size >= undefined — всегда ложь в JS
         };
+        let own_tier = reaches(consensus_models.len());
+        let raised_tier = reaches(
+            consensus_models.len() + raised_models.iter().filter(|m| !consensus_models.contains(m)).count(),
+        );
         let consensus = models.len() >= 2;
         // Решение — свойство находки, а не кластера (RFC 17): кластер даёт только счёт
         // моделей для консенсуса, остальное находка набирает сама.
@@ -497,6 +511,8 @@ pub fn cluster_findings(findings: &[Value], gate: &Gate) -> ClusterOutcome {
             let sev = f.get("severity");
             let confidence = normalize_confidence(f.get("confidence").unwrap_or(&Value::Null));
             let in_block_on = gate.in_block_on(sev) && !is_downgraded(f);
+            let is_raised = is_raised(f);
+            let consensus_tier = if is_raised { raised_tier } else { own_tier };
             let tier_block = in_block_on && (gate.in_block_single(sev) || consensus_tier);
             let confidence_block = !in_block_on || confidence >= gate.confidence_min;
             let verified = f.get("verifierStatus").and_then(Value::as_str) == Some("verified");
@@ -504,8 +520,8 @@ pub fn cluster_findings(findings: &[Value], gate: &Gate) -> ClusterOutcome {
             let mut consensus_block = tier_block && confidence_block;
             if consensus_block && gate.strict {
                 consensus_block = js_truthy(f.get("prescan").unwrap_or(&Value::Null)) || verified;
-            } else if consensus_block && is_blast {
-                // blast-radius — soft: без подтверждения verifier'а не блокирует
+            } else if consensus_block && (is_blast || is_raised) {
+                // blast-radius и поднятое по RFC 26 — soft: без подтверждения verifier'а не блокирует
                 consensus_block = verified;
             }
             // RFC 21, shadow: решение посчитано, но гейт его не исполняет.
@@ -1100,5 +1116,25 @@ mod tests {
         let priors = vec![json!({"file": "a.ts", "line": 6, "fp": fp})];
         let out = filter_stale_prior_findings(&priors, &files);
         assert_eq!(out.kept[0].1, 5.0, "равное расстояние → меньший номер");
+    }
+
+    #[test]
+    fn raised_finding_neither_blocks_unverified_nor_votes_for_others() {
+        let gate = Gate::from_value(&json!({"blockOn": ["critical", "major"], "blockSingle": ["critical"],
+            "consensusMin": 2, "confidenceMin": 0.8}));
+        let finding = |model: &str, raised: bool, status: &str| {
+            let mut f = json!({"file": "a.ts", "line": 10, "severity": "major", "confidence": 0.9, "model": model, "verifierStatus": status});
+            if raised {
+                f["severityRaisedFrom"] = json!("minor");
+            }
+            f
+        };
+        let blocks = |fs: &[Value]| -> Vec<bool> { cluster_findings(fs, &gate).mutations.iter().map(|m| m.consensus_block).collect() };
+        assert_eq!(blocks(&[finding("m1", false, "verified"), finding("m2", false, "verified")]), [true, true]);
+        assert_eq!(blocks(&[finding("m1", false, "verified"), finding("m2", true, "verified")]), [false, true],
+            "поднятая не добавляет чужому major голос");
+        assert_eq!(blocks(&[finding("m1", true, "verified"), finding("m2", true, "verified")]), [true, true]);
+        assert_eq!(blocks(&[finding("m1", true, "verified"), finding("m1", true, "verified")]), [false, false], "одна модель — один голос");
+        assert_eq!(blocks(&[finding("m1", true, "unverified"), finding("m2", true, "verified")]), [false, true]);
     }
 }

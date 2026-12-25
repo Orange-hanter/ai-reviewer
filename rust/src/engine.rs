@@ -75,14 +75,19 @@ pub fn demote_out_of_chunk(res: &Value, chunk: &Value, chunk_index: usize) -> Va
         _ => return res.clone(),
     };
     let mut demoted = 0usize;
+    let mut touched = false;
     let mut out = Vec::with_capacity(findings.len());
     for f in findings {
-        let sev_nit = f.get("severity").and_then(Value::as_str) == Some("nit");
-        if file_in_scope(&scope, f) || sev_nit {
+        if file_in_scope(&scope, f) {
             out.push(f.clone());
             continue;
         }
-        demoted += 1;
+        // nit понижать некуда, но метка и потолок confidence нужны и ему: без них RFC 26 поднял бы
+        // до major находку о файле, которого модель не видела. Rust-owned: JS-копия nit не метит.
+        touched = true;
+        if f.get("severity").and_then(Value::as_str) != Some("nit") {
+            demoted += 1;
+        }
         let mut m = f.as_object().cloned().unwrap_or_default();
         m.insert("severity".into(), json!("nit"));
         m.insert("outOfChunk".into(), json!(true));
@@ -98,11 +103,14 @@ pub fn demote_out_of_chunk(res: &Value, chunk: &Value, chunk_index: usize) -> Va
         m.insert("confidence".into(), json!(conf));
         out.push(Value::Object(m));
     }
-    if demoted == 0 {
+    if !touched {
         return res.clone();
     }
     let mut r = res.as_object().cloned().unwrap_or_default();
     r.insert("findings".into(), Value::Array(out));
+    if demoted == 0 {
+        return Value::Object(r);
+    }
     // (res.demotedOutOfChunk || 0) + demoted — поле ставит сама эта функция,
     // поэтому число всегда (не-число в JS дало бы string-конкат — недостижимо).
     let prev = match res.get("demotedOutOfChunk").and_then(js_to_number) {
@@ -237,6 +245,7 @@ mod tests {
         assert!(!f[1].as_object().unwrap().contains_key("outOfChunk"));
         assert_eq!(f[2]["severity"], "minor", "без файла не демоутится");
         assert_eq!(f[3]["severity"], "nit", "nit не демоутится повторно");
+        assert_eq!(f[3]["outOfChunk"], true, "но метится: файла модель не видела");
         assert_eq!(out["demotedOutOfChunk"], 1.0);
         assert_eq!(out["chunkIndex"], 0.0);
 
