@@ -1,15 +1,42 @@
 {
   "id": "orakul-clean-b50ec5ba-perf-suppliers-o-n",
-  "type": "clean",
-  "description": " «perf(suppliers): привязка к складу — кэш токенов + индекс аналогов O(N²)→блокинг» — ни одна строка не затронута фиксами ≥ 45 дней",
+  "type": "tp",
+  "description": "«perf(suppliers): привязка к складу — кэш токенов + индекс аналогов» — asyncPool после ошибки одной позиции продолжает сохранять остальные, а экран сообщает о сбое или молчит",
   "source": {
     "local": "orakul",
     "branch": "origin/main",
     "sha": "b50ec5baceadab0cb61c48ecf65485d7ff9898f3",
     "base": "7be3097225546a67ed76d26c1dcc8e87e1fc29e2",
-    "ref": null
+    "ref": null,
+    "evidence": [
+      "бывший clean: дефект нашло ревью, подтверждён чтением кода (GLD-001)",
+      "StockBindWizard исправлен в Orakul #908",
+      "авто-категории на origin/main те же — задача SUP-028 в Orakul"
+    ]
   },
   "expect": {
-    "wouldBlock": false
+    "mustFindLocations": [
+      {
+        "file": "app/client/src/utils/asyncPool.ts",
+        "lines": [
+          16,
+          22
+        ]
+      },
+      {
+        "file": "app/client/src/components/suppliers/StockBindWizard.tsx",
+        "lines": [
+          94,
+          100
+        ]
+      },
+      {
+        "file": "app/client/src/components/tabs/SuppliersTab.tsx",
+        "lines": [
+          230,
+          236
+        ]
+      }
+    ]
   }
 }
