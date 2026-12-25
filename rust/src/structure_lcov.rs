@@ -9,7 +9,7 @@
 //! - node path.resolve/relative для абсолютных SF при заданном repoRoot
 //!   (лексический разбор, cwd для относительного repoRoot);
 //! - хиты и taken — f64 (JS Number), сериализация целых как i64 (7, не 7.0);
-//! - сортировки localeCompare (аппроксимация ICU root из structure_scip),
+//! - сортировки localeCompare (ICU root из structure_scip),
 //!   дефолтный Array.sort — побайтовый;
 //! - stableId = `prefix:` + sha256(parts.join('\0'))[..24], null-части → ''.
 

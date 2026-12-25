@@ -7,16 +7,18 @@
 //!   (проверка значения, а не только сдвига) и при shift > 53;
 //! - `||`-семантику JS (0 и null → fallback) в line/endLine/roles/kind;
 //! - текст полей: невалидный UTF-8 → U+FFFD (как Buffer.toString('utf8'));
-//! - сортировки localeCompare — аппроксимация ICU root (primary регистронезависимо,
-//!   tertiary lowercase-first); на данных репо (hex-id, пути, символы SCIP) совпадает;
+//! - сортировки localeCompare — ICU root через icu_collator;
 //!   дефолтный Array.sort для evidence — побайтовый (UTF-8 = codepoint-порядок);
 //! - порядок ключей JS-объектов (serde_json с preserve_order → Map/IndexMap);
 //! - stableId = `prefix:` + sha256(parts.join('\0'))[..24] (hex).
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use anyhow::{bail, Result};
+use icu_collator::options::CollatorOptions;
+use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -40,31 +42,16 @@ pub fn stable_id(prefix: &str, parts: &[String]) -> String {
     format!("{prefix}:{}", &sha256_hex(joined.as_bytes())[..24])
 }
 
-/// Аппроксимация JS String.prototype.localeCompare (ICU root):
-/// primary — регистронезависимое сравнение, tertiary — lowercase перед uppercase.
-/// На корпусе репо (hex-id одинаковой длины, пути, SCIP-символы) совпадает с ICU.
+/// JS `String.prototype.localeCompare`: тот же алгоритм и те же веса (CLDR root), что у V8.
+/// Равные строки (например, NFC и NFD одного текста) дают `Equal`, как `0` в JS.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
-    let mut ai = a.chars().flat_map(char::to_lowercase);
-    let mut bi = b.chars().flat_map(char::to_lowercase);
-    loop {
-        match (ai.next(), bi.next()) {
-            (None, None) => break,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) => {
-                if x != y {
-                    return x.cmp(&y);
-                }
-            }
-        }
-    }
-    for (x, y) in a.chars().zip(b.chars()) {
-        if x != y {
-            let rank = |c: char| if c.is_uppercase() { 1u8 } else { 0u8 };
-            return (rank(x), x).cmp(&(rank(y), y));
-        }
-    }
-    a.cmp(b)
+    static COLLATOR: OnceLock<CollatorBorrowed<'static>> = OnceLock::new();
+    COLLATOR
+        .get_or_init(|| {
+            Collator::try_new(CollatorPreferences::default(), CollatorOptions::default())
+                .expect("данные CLDR root вшиты в бинарь")
+        })
+        .compare(a, b)
 }
 
 /// JS truthiness для JSON-значений (null/false/0/"" → false).
@@ -1321,5 +1308,18 @@ mod tests {
         assert!(normalize_repo_path("../escape").is_err());
         assert!(normalize_repo_path("a/../../b").is_err());
         assert!(normalize_repo_path("").is_err());
+    }
+
+    /// Порядок снят с V8: `[...].sort((a, b) => a.localeCompare(b))`.
+    #[test]
+    fn locale_compare_orders_like_v8() {
+        let sorted = [
+            "", "_", "-", ":", "\"", "`", "|", "$", "0", "10", "9", "a", "A", "ab", "e", "é", "f", "Z", "б", "Я",
+        ];
+        for pair in sorted.windows(2) {
+            assert_eq!(locale_compare(pair[0], pair[1]), Ordering::Less, "{pair:?}");
+            assert_eq!(locale_compare(pair[1], pair[0]), Ordering::Greater, "{pair:?}");
+        }
+        assert_eq!(locale_compare("e\u{301}", "é"), Ordering::Equal);
     }
 }

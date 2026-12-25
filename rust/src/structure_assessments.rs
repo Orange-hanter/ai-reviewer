@@ -5,7 +5,7 @@
 //! Паритет с JS сохранён, включая:
 //! - ключи JS Map (entityRef/observedId/contract.id): скаляры по значению
 //!   (числа через f64, как SameValueZero), объекты по идентичности;
-//! - сортировки: localeCompare (ICU root, аппроксимация в structure_scip)
+//! - сортировки: localeCompare (ICU root, см. structure_scip)
 //!   там, где в JS localeCompare, и дефолтный Array.sort по String(x) —
 //!   UTF-16 code units (js_default_sort) там, где `.sort()` без компаратора;
 //! - дедуп Set'ами по raw-значениям (объекты не дедуплируются), потом сорт;
