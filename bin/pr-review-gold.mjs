@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadReviewConfig } from '../lib/config.mjs';
 import { createReviewPipeline } from '../pipeline.mjs';
 import { MARKERS } from '../lib/constants.mjs';
-import { scoreGoldCase } from '../lib/benchmark.mjs';
+import { scoreGoldCase, unmeasuredReason } from '../lib/benchmark.mjs';
 import { ensureCaseDiff, localRepoPath } from '../lib/gold-fetch.mjs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -165,12 +165,14 @@ async function runCase(id) {
       : { REVIEW_OBSERVABILITY: '0' }),
     REVIEW_EXPORT: '0',
     REVIEW_AUTO_TRIAGE: '0',
+    // Иначе прогон без ответа модели выглядел бы как «не блокирует», и clean-кейс проходил бы.
+    REVIEW_LLM_REQUIRED: '1',
   };
   const captured = [];
   const origLog = console.log;
   const t0 = Date.now();
   const cwd0 = process.cwd();
-  let code;
+  let detailed;
   let blastLive = false;
   try {
     // В дерево — до конфига: автопоиск профиля и относительные пути профиля идут от cwd,
@@ -198,14 +200,15 @@ async function runCase(id) {
       graphify,
       die: (m) => { throw new Error(`die: ${m}`); },
     });
-    code = await pipeline.run();
+    detailed = await pipeline.runDetailed();
   } finally {
     console.log = origLog;
     if (tree) process.chdir(cwd0);
   }
   return {
     meta,
-    code,
+    code: detailed.exitCode,
+    unmeasured: unmeasuredReason(detailed),
     profile: profile ? profile.slice(tree.length + 1) : null,
     findings: footerFindings(captured.join('\n')),
     wallMs: Date.now() - t0,
@@ -241,13 +244,21 @@ if (!ids.length) {
 }
 
 let failed = 0;
+let unmeasuredCases = 0;
 // Записи прогона в формате, который читает `scoreFromRecord` в pr-review-benchmark:
 // без этого раннер и скорер остаются несвязанными половинами замера.
 const records = [];
 for (const id of ids) {
   process.stdout.write(`[gold] ${id} … `);
   try {
-    const { meta, code, findings, wallMs, diffSource, blastLive, profile } = await runCase(id);
+    const { meta, code, unmeasured, findings, wallMs, diffSource, blastLive, profile } = await runCase(id);
+    if (unmeasured) {
+      console.log(`⚠️ не измерен: ${unmeasured}`);
+      // Без code и wouldBlock: скорер прочёл бы их как вердикт.
+      records.push({ id, meta, unmeasured, wallMs, diffSource, blastLive, profile });
+      unmeasuredCases++;
+      continue;
+    }
     const wouldBlock = code === 1;
     const score = scoreGoldCase(meta, { wouldBlock, findings });
     const errors = score.precisionHints;
@@ -271,5 +282,8 @@ if (jsonlPath) {
   await writeFile(jsonlPath, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
   console.log(`[gold] записи прогона → ${jsonlPath}`);
 }
-console.log(failed ? `⛔ gold: ${failed} несовпадение(й)` : '✅ gold: все кейсы совпали с разметкой');
-process.exit(failed ? 1 : 0);
+if (unmeasuredCases) console.log(`⚠️ gold: не измерено кейсов: ${unmeasuredCases} из ${ids.length} — модель недоступна, повторите прогон`);
+console.log(failed ? `⛔ gold: ${failed} несовпадение(й)`
+  : unmeasuredCases ? `gold: измеренных кейсов ${ids.length - unmeasuredCases}, несовпадений в них нет`
+    : '✅ gold: все кейсы совпали с разметкой');
+process.exit(failed || unmeasuredCases ? 1 : 0);

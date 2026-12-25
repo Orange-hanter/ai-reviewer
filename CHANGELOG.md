@@ -10,6 +10,11 @@ last_updated: 2026-12-24
 
 ## Unreleased
 
+- feat: `pr-review-metrics` сравнивает verifier с кодом вызываемых функций и без него (RFC 25): доля
+  `rejected` по находкам моделей, без blast-radius, числа прогонов и PR. Событие `verifier` несёт
+  `callees` и `pr`. Только с Rust-бинарём `metrics`.
+- fix: `pr-review-gold` не принимает недоступную модель за вердикт «блок» (GLD-002). Кейс помечается
+  `unmeasured`, в доли `pr-review-benchmark` не входит, раннер выходит с кодом 1.
 - feat: обход входа и открытый доступ — не ниже major ([RFC 26](proposals/26-access-severity-floor.md)).
   Модель ставила таким находкам minor, и merge они не останавливали. Теперь находка, чей заголовок
   называет такой дефект, становится major и идёт к verifier'у; блокирует только его подтверждение.

@@ -52,6 +52,9 @@ npx pr-review-benchmark --meta gold/tp-real-bugs-unescape/meta.json --findings r
 npx pr-review-benchmark --gold-dir
 ```
 
+Кейс, на котором модель была недоступна, раннер помечает `unmeasured` (причина строкой) и не пишет ему
+`wouldBlock`: fail-closed — не вердикт ревью. В доли такой кейс не входит, код выхода раннера — `1`.
+
 Полный shadow eval пайплайна с LLM — по-прежнему `pr-review-gold`; `pr-review-benchmark` оборачивает те же функции оценки без вызова моделей.
 
 ## Публичный набор (`gold-public/`)

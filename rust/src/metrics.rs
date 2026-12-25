@@ -167,6 +167,11 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
         verifier.insert(k.to_string(), json!(0));
     }
 
+    // Вердикты по находкам моделей (без blast-radius) раздельно для прогонов с
+    // REVIEW_VERIFIER_CALLEES и без: сравнение RFC 25. Blast-находки судятся по другому правилу
+    // и в отказах verifier'а преобладают, поэтому общая доля rejected для сравнения не годится.
+    let mut callee_arms: [CalleeArm; 2] = Default::default();
+
     let mut stability_events: f64 = 0.0;
     let mut stability_runs: f64 = 0.0;
     let mut stability_sum: f64 = 0.0;
@@ -313,6 +318,14 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
                 for k in ["verified", "rejected", "downgraded", "unverified"] {
                     bump(&mut verifier, k, num_or_zero(r.get(k)));
                 }
+                // Без поля callees — прогон прежнего движка: у него другие правила и промпты, в
+                // контрольную группу он не годится.
+                if let (Some(llm), Some(on)) = (
+                    r.get("bySource").and_then(|s| s.get("llm")).and_then(Value::as_object),
+                    r.get("callees").and_then(Value::as_bool),
+                ) {
+                    callee_arms[usize::from(on)].add(llm, r.get("pr"));
+                }
             }
             "verifier_skip" => bump(&mut verifier, "skipped", 1.0),
             "verifier_error" => bump(&mut verifier, "errors", 1.0),
@@ -429,7 +442,7 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
         router_obj.insert(k, json!(v));
     }
 
-    Ok(json!({
+    let mut out = json!({
         "runs": Value::Object(runs),
         "router": Value::Object(router_obj),
         "blastRadius": blast,
@@ -439,7 +452,41 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
         "stability": stability,
         "verdict": verdict,
         "timeBudget": time_budget,
-    }))
+    });
+    // Ключа нет, пока нет данных: у прежних логов сводка остаётся равной JS-копии.
+    if callee_arms.iter().any(|a| a.runs > 0) {
+        out["verifierCallees"] = json!({ "off": callee_arms[0].to_json(), "on": callee_arms[1].to_json() });
+    }
+    Ok(out)
+}
+
+/// Вердикты verifier'а по находкам моделей в прогонах с одним значением REVIEW_VERIFIER_CALLEES.
+#[derive(Default)]
+struct CalleeArm {
+    runs: u64,
+    prs: std::collections::HashSet<String>,
+    verified: f64,
+    rejected: f64,
+    downgraded: f64,
+}
+
+impl CalleeArm {
+    fn add(&mut self, llm: &serde_json::Map<String, Value>, pr: Option<&Value>) {
+        self.runs += 1;
+        if let Some(n) = pr.filter(|v| v.is_number()) {
+            self.prs.insert(n.to_string());
+        }
+        self.verified += num_or_zero(llm.get("verified"));
+        self.rejected += num_or_zero(llm.get("rejected"));
+        self.downgraded += num_or_zero(llm.get("downgraded"));
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "runs": self.runs, "prs": self.prs.len(), "verified": num_json(self.verified),
+            "rejected": num_json(self.rejected), "downgraded": num_json(self.downgraded),
+        })
+    }
 }
 
 /// Дефолтный Array#sort V8: сравнение по UTF-16 code units.
@@ -596,6 +643,19 @@ pub fn format_metrics_report(agg: Option<&Value>, source: &str) -> Result<String
         js_num_clean(num(verifier.get("skipped"))),
         js_num_clean(num(verifier.get("errors"))),
     ));
+    if let Some(arms) = get("verifierCallees").and_then(Value::as_object) {
+        for (key, label) in [("off", "без кода вызываемых функций"), ("on", "с кодом вызываемых функций")] {
+            let Some(arm) = arms.get(key).filter(|a| num(a.get("runs")) != 0.0) else { continue };
+            let [verified, rejected, downgraded] = ["verified", "rejected", "downgraded"].map(|k| num(arm.get(k)));
+            let judged = verified + rejected + downgraded;
+            lines.push(format!(
+                "  Находки моделей, {label}: rejected {}/{} ({}), downgraded {}, verified {} · прогонов {}, PR {}",
+                js_num_clean(rejected), js_num_clean(judged), pct(rejected, judged),
+                js_num_clean(downgraded), js_num_clean(verified),
+                js_num_clean(num(arm.get("runs"))), js_num_clean(num(arm.get("prs"))),
+            ));
+        }
+    }
 
     let stability = get("stability").and_then(Value::as_object).cloned().unwrap_or_default();
     let stability_events = num(stability.get("events"));
@@ -770,6 +830,27 @@ mod tests {
         // (не-булево не считается блокировкой и не даёт смены на первом прогоне sha2).
         assert_eq!(agg["verdict"], json!({ "events": 4, "blocked": 2, "flips": 2, "repeatedShas": 1 }));
         assert_eq!(agg["timeBudget"], json!({ "hits": 1, "skippedChunks": 7 }));
+    }
+
+    #[test]
+    fn verifier_callees_split_ignores_blast() {
+        let records = parse_jsonl(
+            r#"{"type":"verifier","verified":1,"rejected":9,"pr":7,"callees":false,"bySource":{"blast-radius":{"rejected":8},"llm":{"verified":1,"rejected":1}}}
+{"type":"verifier","rejected":1,"pr":7,"callees":false,"bySource":{"llm":{"rejected":1,"none":2}}}
+{"type":"verifier","verified":1,"rejected":3,"pr":8,"callees":true,"bySource":{"llm":{"verified":1,"rejected":3}}}
+{"type":"verifier","rejected":5,"pr":9,"callees":true,"bySource":{"blast-radius":{"rejected":5}}}
+{"type":"verifier","rejected":4,"bySource":{"llm":{"rejected":4}}}"#,
+        );
+        let agg = aggregate_metrics(Some(&json!(records))).unwrap();
+        assert_eq!(agg["verifierCallees"]["off"], json!({ "runs": 2, "prs": 1, "verified": 1, "rejected": 2, "downgraded": 0 }));
+        assert_eq!(agg["verifierCallees"]["on"], json!({ "runs": 1, "prs": 1, "verified": 1, "rejected": 3, "downgraded": 0 }));
+        let report = format_metrics_report(Some(&agg), "").unwrap();
+        assert!(report.contains("  Находки моделей, без кода вызываемых функций: rejected 2/3 (67%), downgraded 0, verified 1 · прогонов 2, PR 1"), "{report}");
+        assert!(report.contains("  Находки моделей, с кодом вызываемых функций: rejected 3/4 (75%), downgraded 0, verified 1 · прогонов 1, PR 1"), "{report}");
+        // Только прогоны прежнего движка — отчёт прежний.
+        let old = json!([{ "type": "verifier", "rejected": 1, "bySource": { "llm": { "rejected": 1 } } }]);
+        let old = aggregate_metrics(Some(&old)).unwrap();
+        assert!(old.get("verifierCallees").is_none());
     }
 
     #[test]
