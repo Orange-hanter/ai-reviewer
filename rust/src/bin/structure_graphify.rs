@@ -34,7 +34,6 @@ fn run() -> Result<()> {
 
     let out = match op {
         "extractGraphifyFacts" => {
-            let raw = obj.get("raw").cloned().unwrap_or(Value::Null);
             let options = GraphifyOptions {
                 analysis: obj.get("analysis").cloned(),
                 layout: obj.get("layout").cloned(),
@@ -50,11 +49,10 @@ fn run() -> Result<()> {
                 max_edges: clamp_limit(obj.get("maxEdges"), 15000),
                 max_contracts: clamp_limit(obj.get("maxContracts"), 5000),
             };
-            json!(extract_graphify_facts(Some(&raw), &options))
+            Value::Object(extract_graphify_facts(obj.get("raw"), &options))
         }
         "buildStructureViews" => {
-            let facts = obj.get("facts").cloned().unwrap_or(Value::Null);
-            json!(build_structure_views(Some(&facts)))
+            Value::Object(build_structure_views(obj.get("facts")))
         }
         other => anyhow::bail!("unknown op: '{other}'"),
     };
