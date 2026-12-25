@@ -996,6 +996,7 @@ test('callees (RFC 25): rate limit из другого файла попадае
   assert.match(seen[0].referencedCode, /2: app\.use\('\/api\/pos\/telemetry', rateLimit\(\{ max: 120 \}\)\);/);
   assert.match(seen[0].referencedCode, /`parseBatch` — server\/body\.ts:1\nexport function parseBatch/);
   assert.deepEqual([event.bodies, event.mounts, event.dropped, event.unresolved], [1, 1, 0, 0]);
+  assert.ok(verdicts, 'событие verifier записано');
   // По этим полям отчёт метрик сравнивает прогоны с блоком и без (RFC 25, шаг 2).
   assert.deepEqual([verdicts.callees, typeof verdicts.pr, verdicts.bySource], [true, 'number', { llm: { rejected: 1 } }]);
   assert.equal((await runCallees({})).verdicts.callees, false);
