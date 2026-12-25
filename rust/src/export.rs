@@ -27,7 +27,7 @@ use crate::findings::{js_to_number, js_to_string, js_truthy};
 use crate::report::{extract_reasoning_entries, js_slice_utf16, utf16_len};
 use crate::structure_evidence::sha256_str;
 
-/// v3 (RFC 21): wouldBlockBlast у находки — аддитивно.
+/// v3 (RFC 21): wouldBlockBlast у находки — аддитивно. v4 (RFC 26): severityRaisedFrom — тоже.
 pub const EXPORT_VERSION: i64 = 4;
 pub const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 pub const TOOL_VERSION: &str = "1.0";

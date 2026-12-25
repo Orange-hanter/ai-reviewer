@@ -63,7 +63,7 @@ fn rules() -> &'static [(&'static str, Vec<Regex>)] {
                 format!(r"\b(?:открыт\w*|доступ(?:ен|на|но|ны)|отда[её]тся|отдаются|публич\w*)\b{GAP}{{0,60}}\bбез\s+{AUTH_RU}"),
                 format!(r"\bбез\s+{AUTH_RU}{GAP}{{0,60}}\b(?:открыт\w*|доступ(?:ен|на|но|ны)\b)"),
                 r"\b(?:(?:неаутентифицированн|неавторизованн|анонимн)\w*\s+(?:пользовател|посетител|клиент|запрос|гост)\w*|анонимы?)\s+(?:(?:может|могут)\s+(?:про)?(?:чита|честь|смотр|видеть|увид|получить доступ|измен|удал|созда|скача|вызва|откры|запис)|чита[ею]т|получа[ею]т доступ)".into(),
-                format!(r"\b(?:open|exposed|reachable|accessible|served|public(?:ly)?|available)\b{GAP}{{0,60}}\b(?:without|with\s+no|(?:requires?|needs?)\s+no)\s+(?:any\s+|an?\s+)?{AUTH_EN}{TAIL_EN}"),
+                format!(r"\b(?:open|exposed|reachable|accessible|served|public(?:ly)?|available)\b{GAP}{{0,60}}\b(?:without|with\s+no|(?:requires?|needs?)\s+no)\s+(?:any\s+|an?\s+)?{AUTH_EN}(?:\s+(?:tokens?|credentials?|headers?|cookies?|verification))?{TAIL_EN}"),
                 format!(r"\b{ANON_EN}\s+{WHO_EN}\s+(?:can|could|may)\s+(?:\w+ly\s+)?(?:read|access|see|view|list|reach|download|fetch|call|create|update|delete|modify|change|write|upload|trigger|invoke|open|obtain|submit|edit|enumerate|query|send|execute|run|bypass)\b"),
                 format!(r"\b(?:allows?|permits?|grants?)\s+(?:\w+\s+){{0,2}}{ANON_EN}\s+(?:access|{WHO_EN})\b"),
                 format!(r"\b(?:exposed|open|reachable|accessible|available)\s+(?:\w+\s+){{0,2}}(?:to|by|for)\s+(?:any\s+|all\s+)?{ANON_EN}\s+{WHO_EN}\b"),
@@ -91,11 +91,23 @@ fn says_closed(title: &str) -> bool {
     .any(|re| re.is_match(title))
 }
 
+/// Части заголовка, у каждой своё отрицание: «не принимает пустой пароль, но принимает любой пароль».
+fn clauses(title: &str) -> impl Iterator<Item = &str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)[;,]\s+|\s[—–-]\s|\s(?:but|yet|но|зато)\s").expect("разделитель частей"))
+        .split(title)
+}
+
 /// Правило, под которое попадает заголовок находки; None — обычное замечание.
 pub fn access_rule(title: &str) -> Option<&'static str> {
+    // По частям — только при отрицании: без него фраза может идти и через запятую.
     if says_closed(title) {
-        return None;
+        return clauses(title).filter(|c| !says_closed(c)).find_map(matching_rule);
     }
+    matching_rule(title)
+}
+
+fn matching_rule(title: &str) -> Option<&'static str> {
     rules()
         .iter()
         .find(|(_, patterns)| patterns.iter().any(|re| re.is_match(title)))
@@ -182,6 +194,11 @@ mod tests {
             ("open_access", "Unauthorized clients can delete orders"),
             ("open_access", "Endpoint allows anonymous access to invoices"),
             ("open_access", "Invoices are accessible to unauthenticated users"),
+            ("open_access", "Admin API is reachable without authentication token"),
+            // отрицание в одной части не закрывает другую
+            ("any_credential", "Check does not accept empty passwords, but accepts any password when the header is missing"),
+            ("any_credential", "Проверка не принимает пустой пароль, но принимает любой пароль при битом хэше"),
+            ("open_access", "Admin page is not reachable from the menu; the API is open without authentication"),
         ] {
             assert_eq!(access_rule(title), Some(rule), "{title}");
         }
