@@ -4,7 +4,7 @@ status: active
 owner: ai-reviewer
 source_of_truth: true
 created: 2026-09-10
-last_updated: 2026-09-29
+last_updated: 2026-12-25
 ---
 
 # Документация для агента и разработчика
@@ -27,20 +27,22 @@ last_updated: 2026-09-29
 
 ## Sync в cod-doc
 
-Проект: `ai-reviewer` (БД `.cod-doc/state.db`, gitignored).
+Проект `ai-reviewer` живёт на удалённом сервере cod-doc. CLI `doc import` / `doc export` для него
+отказывает, работа — через MCP; `author` — тот, кому принадлежит токен.
 
-После правки канона:
+После правки канона, не позже тега релиза:
 
-```bash
-cod-doc doc import <file.md> -p ai-reviewer --author <agent>
-cod-doc hash update MASTER.md          # если файл в реестре L0
-cod-doc doc import MASTER.md -p ai-reviewer --author <agent>
-cod-doc doc drift -p ai-reviewer --all # edited_in_place == 0
-```
+1. Сравнить секции. `doc_get(include_sections=true)` отдаёт `content_hash` — sha256 тела секции
+   уровня `##` без заголовка и без пустых строк по краям. То же считается по файлу из `main`.
+   На `doc_drift_all` не полагаться: он сравнивает БД с копией репозитория на сервере, а она отстаёт.
+2. Перенести разницу: изменённая секция — `doc_patch_section`, новая — `doc_add_section`,
+   переименованная — `doc_rename_section`. Преамбула (текст до первого `##`) — `doc_update`.
+3. Выровнять порядок — `doc_move_section`. `doc_add_section` с `position` соседей не сдвигает,
+   поэтому без этого шага новые секции журнала и CHANGELOG встают вперемешку.
+4. Снова сравнить хэши и порядок.
 
-Новый файл в дереве — `cod-doc import docs -p ai-reviewer` (с exclude fixtures/gold/examples).
+Новый документ — `doc_create`, секции, затем `doc_set_node`: без узла его не видно в дереве.
 Не регистрировать `profiles/*.md` и `examples/consumers/*/repo-rules.md`: это payload `repoRules`
 в промпт, не документ. Вне cod-doc также README каталогов данных (`fixtures/`, `gold/`,
 `gold-public/`, `examples/`), `.github/` и `.cursor/plans/`: они живут в репозитории, а
 `docs/README.md` на них ссылается.
-`doc export` не трогать: проекция на диск ещё не round-trip.

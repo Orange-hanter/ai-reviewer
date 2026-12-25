@@ -194,7 +194,8 @@ dry-run MoA, `wait: false` + поллинг по `jobId`, RFC 08–12) и `curso
 `package.json` и бейдж в README, пин в `examples/consumers/orakul/ai-reviewer-ref`, тег,
 GitHub-релиз. Публикация релиза запускает `.github/workflows/release-binaries.yml`: он
 собирает бинари по `rust/Cargo.lock` и прикладывает архивы. Без них потребитель остаётся на
-JS-копиях, поэтому проверь, что ассеты появились.
+JS-копиях, поэтому проверь, что ассеты появились. Перед тегом перенеси изменённые за релиз
+документы в БД cod-doc (`docs/dev/README.md` § «Sync в cod-doc»): правка файла сама туда не попадает.
 Потребитель подключает движок по пину `ops/ai-reviewer-ref`, читаемому из базовой ветки —
 код PR никогда не исполняется с секретами прогона. Breaking для потребителя: смена namespace
 маркеров, формата футера sticky, контрактов `swarm`/`export`/`structure`.
