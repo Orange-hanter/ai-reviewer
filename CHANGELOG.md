@@ -16,6 +16,10 @@ last_updated: 2026-12-24
   На 1155 minor и nit из истории Orakul поднялось бы шесть, две из них — исправленные дыры.
   `REVIEW_ACCESS_FLOOR=0` — откат. Экспорт v4: `severityRaisedFrom`; событие `severity_raised`.
   Только с Rust-бинарём `findings`.
+- fix: извлечение фактов Graphify в Rust в 5–8 раз быстрее (REL-011). Регулярка номера строки
+  собиралась заново на каждый узел графа. На 5200 узлах: 6,3 → 0,75 с в debug-сборке, 0,75 → 0,13 с
+  в release; под нагрузкой debug-бинарь не укладывался в таймаут 30 с. Результат прежний.
+
 - feat: verifier видит код, на который ссылается находка ([RFC 25](proposals/25-verifier-callees.md)):
   тела вызываемых функций и middleware маршрута из других файлов. Ложное «нет rate limit» или «нет
   проверки» получает прямое опровержение. `REVIEW_VERIFIER_CALLEES=1`, по умолчанию выключено:
@@ -35,6 +39,11 @@ last_updated: 2026-12-24
 - chore: зависимости. Rust: `sha2` 0.11, `base64` 0.23, `reqwest` 0.13.5, остальное — `cargo update`.
   CI: `download-artifact` v8, `attest-build-provenance` v4; `graphifyy` 0.9.133 (ответы `affected`
   совпали с 0.9.111).
+
+- fix: бинарь `llm`, собранный до каскада ретраев, назван причиной сбоя. После обновления движка
+  без `cargo build` каждая JSON-модель падала с `Cannot read properties of undefined (reading
+  '__repaired')`, а advisors молча работали без ретраев. Теперь — `бинарь llm старее движка` с
+  путём и командой пересборки. Релизных архивов не касается: там бинари того же тега.
 
 - fix: ревью-MCP называет неверный `headSha` форматом. Пин не из 7–64 hex-символов отвечал
   `headSha is required`, и агент искал пропавший аргумент; теперь — `headSha must be 7–64 hex
