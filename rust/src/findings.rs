@@ -2,10 +2,7 @@
 //! одной модели, кластеризация консенсуса, гейт-логика, fingerprint (sha256 кода
 //! в локации), инвалидация prior findings по содержимому.
 //!
-//! FP-regex-матчинг (matchesKnownFalsePositive/filterFalsePositiveFindings)
-//! намеренно НЕ портирован: 2 из 51 курируемых паттернов в feedback/fp-patterns.jsonl
-//! используют JS lookahead (`(?=...)`), который regex-крейт Rust не поддерживает.
-//! Эта часть остаётся в JS (lib/fp-patterns.mjs) — см. шапку lib/findings.mjs.
+//! FP-фильтр (matchesKnownFalsePositive/filterFalsePositiveFindings) — отдельно, в `fp_filter`.
 //!
 //! Паритет с JS сохранён, включая:
 //! - канонизацию входа хеша: `trim()` + схлопывание `\s+` в пробел по JS-классу \s

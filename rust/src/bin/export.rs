@@ -14,6 +14,7 @@
 //!   sarifArtifactUri     {file}                                → string
 //!   slimFinding          {finding}                             → object
 //!   extractReasoningEntries {reviews?, reviewMode, excerptLen?, errorMax?} → array
+//!   suggestedScopeFiles  {affectedFiles, changedPaths}        → array
 //!   buildSwarmVerdict    {input, generatedAt}                  → object
 //!   buildReviewJson      {input, generatedAt}                  → object
 //!   selectSarifFindings  {payload, sarifAll?}                  → array
@@ -30,7 +31,7 @@ use serde_json::{json, Value};
 
 use ai_reviewer::export::{
     build_review_json, build_sarif, build_swarm_verdict, sarif_artifact_uri, sarif_automation_guid,
-    select_sarif_findings, slim_finding, REASONING_EXPORT_MAX,
+    select_sarif_findings, slim_finding, suggested_scope_files, REASONING_EXPORT_MAX,
 };
 
 fn main() {
@@ -64,6 +65,10 @@ fn run() -> Result<()> {
                 excerpt_len,
                 error_max,
             )?)
+        }
+        "suggestedScopeFiles" => {
+            let affected = arg("affectedFiles").as_array().cloned().unwrap_or_default();
+            json!(suggested_scope_files(&affected, obj.get("changedPaths")))
         }
         "buildSwarmVerdict" => build_swarm_verdict(
             obj.get("input"),

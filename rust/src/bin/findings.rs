@@ -24,8 +24,7 @@
 //!   raiseAccessFindings        {findings, requireQuote?, blockOn?} → [{index, rule, from}] (RFC 26)
 //!   filterStalePriorFindings   {priors, files}            → {kept, codeChanged, outOfDiff, staleLegacy, legacy}
 //!
-//! FP-regex-матчинг здесь отсутствует намеренно (JS lookahead в паттернах) —
-//! см. шапку rust/src/findings.rs и lib/findings.mjs.
+//! FP-фильтр — отдельный мост, rust/src/bin/fp_filter.rs.
 
 use std::io::Read;
 
