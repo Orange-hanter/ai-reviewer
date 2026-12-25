@@ -72,12 +72,59 @@ impl FpPattern {
     }
 }
 
-/// `isSafeRegexSource`: пустой, слишком длинный и заведомо взрывной (вложенный квантификатор)
-/// источник отклоняются.
+/// Пустой, слишком длинный и потенциально взрывной источник отклоняются: `regress` перебирает с
+/// возвратами, и зависший паттерн остановил бы весь фильтр. Строже JS-копии, та видит вложенный
+/// квантификатор только в группах вида `(?…)`.
 pub fn is_safe_regex_source(source: &str) -> bool {
     !source.is_empty()
         && source.encode_utf16().count() <= MAX_FP_REGEX_LENGTH
-        && !JsRegex::new(r"\(\?[^)]*[+*][^)]*\)[+*]", "").is_match(source)
+        && !has_explosive_group(source)
+}
+
+/// Есть ли группа под `+`, `*` или `{n,}`, внутри которой — такой же квантификатор или
+/// альтернатива: `(a+)+`, `(?:a|a)*`. Содержимое lookaround наружу не считается: возвратов в него нет.
+fn has_explosive_group(source: &str) -> bool {
+    let mut outer = Vec::new();
+    let (mut risky, mut in_class) = (false, false);
+    let mut rest = source;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        match c {
+            '\\' => {
+                rest = after.chars().next().map_or("", |escaped| &after[escaped.len_utf8()..]);
+                continue;
+            }
+            ']' => in_class = false,
+            _ if in_class => {}
+            '[' => in_class = true,
+            '(' => {
+                let lookaround = ["?=", "?!", "?<=", "?<!"].iter().any(|p| after.starts_with(p));
+                outer.push((risky, lookaround));
+                risky = false;
+            }
+            ')' => {
+                if risky && starts_with_unbounded(after) {
+                    return true;
+                }
+                let (before, lookaround) = outer.pop().unwrap_or_default();
+                risky = before || (risky && !lookaround);
+            }
+            '|' => risky = true,
+            _ if starts_with_unbounded(rest) => risky = true,
+            _ => {}
+        }
+        rest = after;
+    }
+    false
+}
+
+/// `+`, `*` или `{n,}` в начале строки.
+fn starts_with_unbounded(s: &str) -> bool {
+    s.starts_with(['+', '*'])
+        || s.strip_prefix('{').is_some_and(|t| {
+            let tail = t.trim_start_matches(|c: char| c.is_ascii_digit());
+            tail.len() < t.len() && tail.starts_with(",}")
+        })
 }
 
 /// `parseFpPatternsText`: JSONL, по строке на паттерн. Битые строки пропускаются молча: файл правят
@@ -144,6 +191,21 @@ mod tests {
         ];
         let ids: Vec<_> = parse_fp_patterns_text(&text.join("\n")).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["ok"]);
+    }
+
+    #[test]
+    fn explosive_groups_are_rejected() {
+        let long = "x".repeat(MAX_FP_REGEX_LENGTH + 1);
+        for source in [
+            "", &long, "(?:a+)+", "(a+)+$", "(a*)*$", "(a|a)+$", "((ab)+c)*", "(?<n>a+){2,}", "(a{1,})+", "(?:x(?:a|b))*", r"(\)+)+",
+        ] {
+            assert!(!is_safe_regex_source(source), "{source}");
+        }
+        for source in [
+            "a+b*", "(a|b)c", "(?:foo|bar)?", "(?:ab)+", r"(\+|x)", r"(\+x)+", "(?:[+*|]x)+", "(?:(?!a+|b).)*", r"(?:\w+ ){2,4}", "(a+)b+",
+        ] {
+            assert!(is_safe_regex_source(source), "{source}");
+        }
     }
 
     #[test]

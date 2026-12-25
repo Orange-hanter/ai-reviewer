@@ -104,17 +104,16 @@ fn at_line_end(s: &str, i: usize) -> bool {
     s[i..].chars().next().is_none_or(is_lt)
 }
 
-/// `^ {0,3}<fence>[ \t]*$` начиная с позиции `p` (уже начало строки).
-fn closing_fence_at(s: &str, p: usize, fence: &str) -> Option<usize> {
+/// `^ {0,3}<ограда>[ \t]*$` в начале строки `p`: длина ограды из символов `fc` и конец совпадения.
+fn closing_fence_at(s: &str, p: usize, fc: char) -> Option<(usize, usize)> {
     let rest = &s[p..];
-    let spaces = rest.len() - rest.trim_start_matches(' ').len();
-    if spaces > 3 {
+    let line = rest.trim_start_matches(' ');
+    if rest.len() - line.len() > 3 {
         return None;
     }
-    let after = rest[spaces..].strip_prefix(fence)?;
-    let tail = after.trim_start_matches([' ', '\t']);
-    let end = s.len() - tail.len();
-    at_line_end(s, end).then_some(end)
+    let after = line.trim_start_matches(fc);
+    let end = s.len() - after.trim_start_matches([' ', '\t']).len();
+    at_line_end(s, end).then_some((line.len() - after.len(), end))
 }
 
 /// Альтернатива 2 `PROTECTED_RE`: fenced-блок, начинающийся ровно в `i`.
@@ -138,23 +137,23 @@ fn fenced_at(s: &str, i: usize) -> Option<usize> {
     let fence_start = i + spaces;
     // `[^\n]*\n` — до первого `\n` (не любого терминатора).
     let body_start = s[fence_start..].find('\n')? + fence_start + 1;
-    for n in (3..=run).rev() {
-        let fence = &s[fence_start..fence_start + n];
-        // `[\s\S]*?^` — первая позиция начала строки, где закрывается ограда.
-        let mut p = body_start;
-        loop {
-            if at_line_start(s, p) {
-                if let Some(end) = closing_fence_at(s, p, fence) {
-                    return Some(end);
-                }
+    // Перебор JS берёт самую длинную из подходящих оград, а для неё — первую закрывающую строку.
+    let mut best: Option<(usize, usize)> = None;
+    let mut p = body_start;
+    loop {
+        if let Some((n, end)) = closing_fence_at(s, p, fc) {
+            if n == run {
+                return Some(end);
             }
-            match s[p..].chars().next() {
-                Some(c) => p += c.len_utf8(),
-                None => break,
+            if (3..run).contains(&n) && best.is_none_or(|(longest, _)| n > longest) {
+                best = Some((n, end));
             }
         }
+        match s[p..].char_indices().find(|(_, c)| is_lt(*c)) {
+            Some((k, c)) => p += k + c.len_utf8(),
+            None => return best.map(|(_, end)| end),
+        }
     }
-    None
 }
 
 /// `PROTECTED_RE` в позиции `i`: конец защищённого участка или `None`.

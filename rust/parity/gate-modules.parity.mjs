@@ -294,7 +294,12 @@ for (let seed = 1; seed <= 60; seed += 1) {
 // cost, icons, prompt-layout, swarm
 // ---------------------------------------------------------------------------
 // Две функции обёртки считают в JS; их Rust-копии сверяются напрямую.
-const [rustCost, rustLayout] = [rustModule('cost'), rustModule('prompt_layout')];
+const direct = (name, op, js) => {
+  const call = rustModule(name);
+  return (args, ...jsArgs) => (process.env[`AI_REVIEWER_${name.toUpperCase()}_FORCE_JS`] ? js(...jsArgs) : call(op, args));
+};
+const usageFields = direct('cost', 'usageEventFields', usageEventFields);
+const prefixChars = direct('prompt_layout', 'prefixChars', sharedPrefixChars);
 const PRICES = [null, {}, { a: { in: 0.15, out: 0.6 }, '*': { in: '1.1' } }, { default: { out: 3 } }, { a: 5, default: { in: 'x' } }, { a: { in: null, out: 0 } }, []];
 for (let seed = 1; seed <= 60; seed += 1) {
   const s = rng(seed);
@@ -313,7 +318,7 @@ for (let seed = 1; seed <= 60; seed += 1) {
   const outcome = s.pick([{}, undefined, { total: 3, inline: 0, blockers: 2 }, { total: '7', inline: null }]);
   check(`cost: эффективность #${seed}`, () => efficiencyMetrics(snap, outcome));
   const [u, model] = [usage(), s.pick(['a', 'b', '', undefined])];
-  check(`cost: поля события #${seed}`, () => rustCost('usageEventFields', { usage: u ?? null }) ?? usageEventFields(u));
+  check(`cost: поля события #${seed}`, () => usageFields({ usage: u ?? null }, u));
   check(`cost: оценка #${seed}`, () => estimateCost(u, model, prices));
 }
 check('cost: эффективность без снимка', () => [efficiencyMetrics(null), efficiencyMetrics({})]);
@@ -321,7 +326,7 @@ for (const raw of [undefined, '', '  ', '{', '1', 'null', '[]', '{"m":{"in":0.15
 
 const BASE = ' https://icons.example/v1// ';
 const parts = [
-  ...Object.keys(ICON_FILES), '⚖', '\uFE0F', '`', '``', '```', '~~~', '````', '\n', '\n', '\n', '\r\n', '\u2028', ' ', '    ', '> ', '# ', '###### ', '####### ',
+  ...Object.keys(ICON_FILES), '⚖', '\uFE0F', '`', '``', '```', '~~~', '````', '\n```\n', '\n````\n', '\n  ~~~ \n', '\n', '\n', '\n', '\r\n', '\u2028', ' ', '    ', '> ', '# ', '###### ', '####### ',
   '<!--', '-->', 'текст', '```suggestion\n', '\t', '```  \n',
 ];
 for (let seed = 1; seed <= 400; seed += 1) {
@@ -343,7 +348,7 @@ for (const [i, base] of SHAPES.entries()) {
 }
 
 for (const list of [...SHAPES, [msg('system', '🔴a'), msg('user', 5), msg('user')], [msg('system'), msg('user', null), {}]]) {
-  check('раскладка: длина префикса', () => rustLayout('prefixChars', { messages: list }) ?? sharedPrefixChars(list));
+  check('раскладка: длина префикса', () => prefixChars({ messages: list }, list));
 }
 
 for (const input of [
