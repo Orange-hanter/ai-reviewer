@@ -572,12 +572,15 @@ fn same_finding(a: &Value, b: &Value) -> bool {
 }
 
 fn same_point(a: &Value, b: &Value) -> bool {
-    let ka = finding_keys(a);
-    let kb = finding_keys(b);
-    if ka.fp.is_some() && kb.fp.is_some() {
-        return ka.fp == kb.fp;
+    same_point_keys(&finding_keys(a), &finding_keys(b))
+}
+
+/// Одна ли это точка кода: по отпечатку, если он есть у обеих сторон, иначе по `loc`.
+pub(crate) fn same_point_keys(a: &FindingKeys, b: &FindingKeys) -> bool {
+    if a.fp.is_some() && b.fp.is_some() {
+        return a.fp == b.fp;
     }
-    ka.loc == kb.loc
+    a.loc == b.loc
 }
 
 pub struct DiffOutcome {
@@ -1378,6 +1381,14 @@ pub fn build_summary(
         if let Some(fp) = fp {
             o.insert("fp".into(), Value::String(fp));
         }
+        // Возраст посчитан в lib/history.mjs, здесь только запись. У новой находки полей нет:
+        // чтение футера и так даёт ей одну встречу на sha этого прогона.
+        if js_gt(f.get("seenCount"), 1.0) {
+            o.insert("seen".into(), f.get("seenCount").cloned().unwrap_or(Value::Null));
+            if let Some(sha) = f.get("firstSeenSha").filter(|v| js_truthy(v)) {
+                o.insert("firstSeenSha".into(), sha.clone());
+            }
+        }
         slim.push(Value::Object(o));
     }
     let slim_arr = Value::Array(slim);
@@ -1658,6 +1669,10 @@ pub fn build_summary(
     footer_data.insert("sha".into(), Value::String(sha7.clone()));
     footer_data.insert("findings".into(), slim_arr.clone());
     footer_data.insert("runs".into(), Value::Array(runs));
+    // Счётчик, а не окно: `runs` режется до 5.
+    if let Some(n) = input.get("runIndex").filter(|v| js_truthy(v)) {
+        footer_data.insert("runIndex".into(), n.clone());
+    }
     if !reasoning_footer.is_empty() {
         footer_data.insert("reasoning".into(), Value::Array(reasoning_footer));
     }

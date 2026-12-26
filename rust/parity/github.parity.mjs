@@ -216,6 +216,15 @@ await scenario('readPriorStickyData: sticky с маркером от недов�
   (c) => c.readPriorStickyData(),
 );
 
+await scenario('readPriorStickyData: runIndex и возраст находок доезжают',
+  () => [200, {}, [{
+    id: 1,
+    user: BOT,
+    body: `${MARKERS.review}\n<!-- ${MARKERS.dataKey}{"sha":"abc","findings":[{"file":"a.ts","line":1,"title":"x","seen":6,"firstSeenSha":"aaa1111"}],"runs":[{"sha":"abc"}],"runIndex":9} -->`,
+  }]],
+  (c) => c.readPriorStickyData(),
+);
+
 await scenario('readPriorStickyData: обрезанный футер чинится json_repair',
   () => [200, {}, [{
     id: 9,

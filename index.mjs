@@ -38,6 +38,7 @@ export { createCostTracker, estimateCost, formatCostStickyLine, loadPriceMap, us
 export {
   scoreGoldCase, aggregateBenchmark, scoreFromRecord, locationMatches, DEFAULT_LOCATION_TOLERANCE,
 } from './lib/benchmark.mjs';
+export { annotateFindingAge, nextRunIndex } from './lib/history.mjs';
 export { emitBlastRadiusFindings, parseBlastDependentPaths, parseBlastDependents } from './lib/blast-findings.mjs';
 export {
   buildReviewJson, buildSarif, writeReviewExports, selectSarifFindings,
