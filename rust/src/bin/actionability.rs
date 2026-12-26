@@ -17,6 +17,7 @@
 //!   signals               {}                          → {key: {weight, why}} (ACTIONABILITY_SIGNALS)
 //!   findingLocationKey    {finding}                   → "file:line"
 //!   scoreActionability    {finding, ctx?}             → {score, reasons: [{key, weight, why}]}
+//!   scoreFindings         {findings, ctx?}            → {mutations} (скор всем, без маршрута)
 //!   routeFindings         {findings, files?, cfg?, ctx?} → {scored, mutations}
 //!   findingBlock          {finding}                   → string
 //!   classifyFindings      {findings, files?, cfg?, ctx?, markerInline} → {inline, outside, mutations}
@@ -24,7 +25,7 @@
 //! ctx:   {priorKeys?: string[], prescanKeys?: string[], fileClasses?: {path: class},
 //!         sensitiveSource?: string|null}   — sensitiveSource = исходник регекса
 //!         layout.sensitive профиля (как MARKERS в findings — аргументом).
-//! cfg:   {inlineOn?: string[], threshold?, maxAdvisoryInline?, strict?}
+//! cfg:   {inlineOn?: string[], threshold?, maxAdvisoryInline?, strict?, prescored?}
 //! files: {path: {validLines: number[]}} | null
 
 use std::collections::BTreeSet;
@@ -35,7 +36,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Value};
 
 use ai_reviewer::actionability::{
-    classify_findings, finding_block, finding_location_key, route_findings, score_actionability,
+    classify_findings, finding_block, finding_location_key, route_findings, score_actionability, score_findings,
     ClassifyOutcome, FilesMap, RouteCfgArg, ScoreCtxArg,
 };
 
@@ -124,6 +125,26 @@ fn run() -> Result<()> {
             let ctx = ctx_arg(obj)?;
             let (score, reasons) = score_actionability(&finding, &ctx);
             json!({ "score": score, "reasons": reasons })
+        }
+        "scoreFindings" => {
+            let findings: Vec<Value> = serde_json::from_value(
+                obj.get("findings").cloned().context("аргумент 'findings' обязателен")?,
+            )
+            .context("findings: нужен массив")?;
+            let ctx = ctx_arg(obj)?;
+            let mutations: Vec<Value> = score_findings(&findings, &ctx)
+                .iter()
+                .enumerate()
+                .map(|(index, (score, reasons))| {
+                    json!({
+                        "index": index,
+                        "score": score,
+                        "reasons": reasons.iter().map(|r| r.why).collect::<Vec<_>>(),
+                        "promoted": false,
+                    })
+                })
+                .collect();
+            json!({ "mutations": mutations })
         }
         "routeFindings" => {
             let findings: Vec<Value> = serde_json::from_value(

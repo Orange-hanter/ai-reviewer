@@ -252,6 +252,28 @@ pub fn score_actionability(finding: &Value, ctx: &ScoreCtx) -> (i32, Vec<SignalH
     (score, reasons)
 }
 
+/// Скоринг набора без маршрута (RFC 13, поправка 2): стадии между гейтом и маршрутом видят скор
+/// каждой находки, а маршрут потом берёт его готовым (`RouteCfg::prescored`).
+pub fn score_findings(findings: &[Value], ctx: &ScoreCtx) -> Vec<(i32, Vec<SignalHit>)> {
+    findings.iter().map(|f| score_actionability(f, ctx)).collect()
+}
+
+/// Скор, уже записанный в находку. None — скора нет или тексты сигналов не из SIGNALS:
+/// тогда маршрут считает его сам.
+fn stored_score(finding: &Value) -> Option<(i32, Vec<SignalHit>)> {
+    let score = i32::try_from(finding.get("actionabilityScore")?.as_i64()?).ok()?;
+    let reasons = finding
+        .get("actionabilityReasons")?
+        .as_array()?
+        .iter()
+        .map(|why| {
+            let why = why.as_str()?;
+            SIGNALS.iter().find(|(_, _, w)| *w == why).map(|(key, _, _)| hit(key))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((score, reasons))
+}
+
 // ---------------------------------------------------------------------------
 // routeFindings
 // ---------------------------------------------------------------------------
@@ -263,6 +285,8 @@ pub struct RouteCfg {
     pub threshold: f64,
     pub max_advisory_inline: usize,
     pub strict: bool,
+    /// Скор уже записан в находки (`score_findings`) — не считать его второй раз.
+    pub prescored: bool,
 }
 
 impl Default for RouteCfg {
@@ -272,6 +296,7 @@ impl Default for RouteCfg {
             threshold: 4.0,
             max_advisory_inline: 5,
             strict: false,
+            prescored: false,
         }
     }
 }
@@ -283,6 +308,7 @@ pub struct RouteCfgArg {
     pub threshold: Option<f64>,
     pub max_advisory_inline: Option<usize>,
     pub strict: Option<bool>,
+    pub prescored: Option<bool>,
 }
 
 impl RouteCfgArg {
@@ -292,6 +318,7 @@ impl RouteCfgArg {
             threshold: self.threshold.unwrap_or(4.0),
             max_advisory_inline: self.max_advisory_inline.unwrap_or(5),
             strict: self.strict.unwrap_or(false),
+            prescored: self.prescored.unwrap_or(false),
         }
     }
 }
@@ -341,7 +368,8 @@ pub fn route_findings(
         .iter()
         .enumerate()
         .map(|(index, f)| {
-            let (score, reasons) = score_actionability(f, ctx);
+            let stored = if cfg.prescored { stored_score(f) } else { None };
+            let (score, reasons) = stored.unwrap_or_else(|| score_actionability(f, ctx));
             ScoredItem {
                 index,
                 score,
@@ -633,6 +661,30 @@ mod tests {
         assert_eq!(scored[0].route, "sticky");
         assert_eq!(scored[1].route, "inline");
         assert_eq!(scored[2].route, "inline");
+    }
+
+    #[test]
+    fn prescored_route_takes_stored_score() {
+        let files = files(&[("a.ts", &[1, 2, 3])]);
+        let cfg = RouteCfg { prescored: true, ..RouteCfg::default() };
+        let findings = vec![
+            // Записанный скор выше порога, а сигналов в самой находке нет.
+            json!({"file": "a.ts", "line": 1, "severity": "minor",
+                "actionabilityScore": 6, "actionabilityReasons": ["verifier подтвердил находку"]}),
+            // Скора нет — считается на месте.
+            json!({"file": "a.ts", "line": 2, "severity": "minor", "confidence": 0.9}),
+            // Текст сигнала не из SIGNALS — записанному не верим.
+            json!({"file": "a.ts", "line": 3, "severity": "minor",
+                "actionabilityScore": 9, "actionabilityReasons": ["неизвестный сигнал"]}),
+        ];
+        let scored = route_findings(&findings, &files, &cfg, &ctx());
+        assert_eq!(scored.iter().map(|s| s.score).collect::<Vec<_>>(), vec![6, 1, 0]);
+        assert_eq!(scored[0].route, "inline");
+        assert_eq!(scored[0].reasons[0].key, "verified");
+        // Без флага записанное игнорируется, как раньше.
+        let plain = route_findings(&findings, &files, &RouteCfg::default(), &ctx());
+        assert_eq!(plain[0].score, 0);
+        assert_eq!(plain[0].route, "sticky");
     }
 
     #[test]
