@@ -2,7 +2,8 @@
 //! мосте prescan; `rules` — {scopes: [[правило, [source, flags]]], allow: [[правило, [путь]]]}.
 //!
 //! Операции:
-//!   findings  {rows, blockRules, pathMap, cwd, layout, rules} → {findings, promptSection}
+//!   findings  {rows, blockRules, pathMap, root, cwd, layout, rules} → {findings, promptSection}
+//!             root — корень репозитория, cwd — каталог запуска ast-grep (пусто — неизвестен)
 //!   severity  {ruleId, severity, blockRules}                  → строка
 //!   applies   {findings: [{ruleId, file}], layout, rules}     → [номер находки, на которую правило действует]
 
@@ -19,7 +20,8 @@ fn call(op: &str, c: &Map<String, Value>) -> Result<Value> {
     let rules = RuleScopes::from_value(c.get("rules"))?;
     Ok(match op {
         "findings" => {
-            let findings = astgrep_findings(array(c, "rows")?, &block_rules, &path_map(c)?, text(c, "cwd"), &layout, &rules);
+            let dirs = Dirs { root: text(c, "root"), cwd: text(c, "cwd") };
+            let findings = astgrep_findings(array(c, "rows")?, &block_rules, &path_map(c)?, &dirs, &layout, &rules);
             json!({ "promptSection": prompt_section(&findings), "findings": findings })
         }
         "severity" => json!(astgrep_severity(text(c, "ruleId"), text(c, "severity"), &block_rules)),

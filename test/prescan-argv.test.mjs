@@ -5,12 +5,14 @@
 import './helpers/reference-profile.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runEslintPrescan } from '../lib/prescan.mjs';
 import { runAstgrepPrescan } from '../lib/astgrep.mjs';
 import { toolPathArg } from '../lib/prescan-shared.mjs';
+import { defaultRustBin } from '../lib/rust-bin.mjs';
 
 const EVIL = 'app/--config=evil.ts';
 
@@ -110,6 +112,29 @@ test('runEslintPrescan: упавший мост — error в результат�
       if (prevBin === undefined) delete process.env.AI_REVIEWER_PRESCAN_BIN;
       else process.env.AI_REVIEWER_PRESCAN_BIN = prevBin;
       if (forced !== undefined) process.env.AI_REVIEWER_PRESCAN_FORCE_JS = forced;
+    }
+  });
+});
+
+test('runAstgrepPrescan: файл вне layerDirs сохраняет путь из диффа', async (t) => {
+  if (process.env.AI_REVIEWER_ASTGREP_FORCE_JS === '1' || !existsSync(defaultRustBin('astgrep'))) {
+    t.skip('правка только в Rust');
+    return;
+  }
+  await inTmp(async (dir) => {
+    await mkdir(join(dir, 'app'), { recursive: true });
+    await writeFile(join(dir, 'sgconfig.yml'), 'ruleDirs: []\n');
+    // ast-grep печатает путь так, как получил: относительно своего cwd (app/).
+    await script(join(dir, 'bin/ast-grep'), 'echo "{\\"ruleId\\":\\"no-debugger\\",\\"file\\":\\"$5\\"}"\n');
+    const cfg = {
+      prescan: {
+        enabled: true, appDir: 'app', maxFiles: 30,
+        astgrep: { enabled: true, configPath: join(dir, 'sgconfig.yml'), bin: './bin/ast-grep' },
+      },
+    };
+    for (const file of ['app/drizzle.config.ts', 'app/server/a.ts']) {
+      const r = await runAstgrepPrescan([file], cfg);
+      assert.deepEqual(r.findings.map((f) => f.file), [file], JSON.stringify(r));
     }
   });
 });

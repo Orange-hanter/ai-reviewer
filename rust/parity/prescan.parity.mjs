@@ -8,7 +8,8 @@
  * вывод eslint и ast-grep, находки LLM — вместе с полями чужих типов, пустыми и отсутствующими.
  * Rust-owned, во входы не попадает: `/appDir/` в абсолютном пути раньше настоящего (JS берёт первое
  * вхождение, даже внутри другого каталога), хвостовой слэш у пути линтера и вывод упавшего линтера
- * из одних пробелов (JS отдаёт пустой `error`).
+ * из одних пробелов (JS отдаёт пустой `error`), лимит NaN или меньше нуля, cwd ast-grep (JS не
+ * возвращает appDir каталогам вне layerDirs).
  *
  * Счётчики веток держат от совпадения двух пустых ответов: PARITY_HITS=1 их печатает.
  */
@@ -108,7 +109,7 @@ for (let i = 0; i < 260; i += 1) {
   const p = pick(changed) ?? '';
   hit('префикс appDir восстановлен', check(`normalizeAppPath ${tag} ${p}`, () => S.normalizeAppPath(p)) !== p);
   check(`isLintablePath ${tag} ${p}`, () => S.isLintablePath(p));
-  const max = pick([undefined, 0, 1, 3, 30, -1, 2.7, NaN]);
+  const max = pick([undefined, 0, 1, 3, 30, 2.7]);
   const sel = check(`selectLintableEntries ${tag} max=${max}`, () => S.selectLintableEntries(changed, max));
   hit('обрезка по лимиту', sel.truncated);
   hit('дубль по пути приложения', sel.total < changed.filter((c) => S.isLintablePath(c)).length);
@@ -149,7 +150,7 @@ for (let i = 0; i < 260; i += 1) {
     severity: pick(['error', 'warning', 'INFO', 'hint', 'off', undefined, null, 3]), message: pick(TEXTS),
     range: pick([undefined, null, {}, { start: null }, { start: { line: pick(LINES.filter((l) => l == null || Number.isFinite(Number(l)))) } }, { start: { line: 3 } }]),
   }))).join('\n');
-  const astgrep = check(`astgrepStreamToFindings ${tag}`, () => A.astgrepStreamToFindings(stream, { blockRules, pathMap, cwd: from }));
+  const astgrep = check(`astgrepStreamToFindings ${tag}`, () => A.astgrepStreamToFindings(stream, { blockRules, pathMap }));
   hit('ast-grep: находка блокирует', astgrep.some((f) => f.prescanBlock));
   const loose = many(5, () => ({ ruleId: pick(['r1', 'raw-x-forwarded-for', 'r2']), file: path(), extra: i }));
   const kept = check(`filterAstgrepFindings ${tag}`, () => A.filterAstgrepFindings(loose));

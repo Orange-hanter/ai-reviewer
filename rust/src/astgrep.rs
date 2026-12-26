@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::findings::{js_to_number, js_to_string, js_truthy};
 use crate::js_regex::JsRegex;
 use crate::prescan::{
-    normalize_app_path, profile_regex, resolve_diff_key, string_or, tool_finding, tool_path_to_app_path, Layout, PathMap,
+    normalize_app_path, profile_regex, string_or, tool_diff_key, tool_finding, Layout, PathMap,
 };
 
 pub const DEFAULT_BLOCK_RULES: [&str; 1] = ["raw-x-forwarded-for"];
@@ -65,12 +65,21 @@ impl RuleScopes {
     }
 }
 
+/// Откуда считаются пути: корень репозитория и cwd ast-grep (пустой — неизвестен).
+pub struct Dirs<'a> {
+    pub root: &'a str,
+    pub cwd: &'a str,
+}
+
 /// Строки `ast-grep --json=stream` → находки. Строка без правила или файла пропускается.
+///
+/// Путь в строке — относительно cwd ast-grep, то есть `app_dir`. Без привязки к нему префикс
+/// вернулся бы только каталогам из `layerDirs`, и находка в `app/a.ts` ушла бы в `a.ts`.
 pub fn astgrep_findings(
     rows: &[Value],
     block_rules: &HashSet<String>,
     path_map: &PathMap,
-    cwd: &str,
+    dirs: &Dirs,
     layout: &Layout,
     scopes: &RuleScopes,
 ) -> Vec<Value> {
@@ -78,7 +87,9 @@ pub fn astgrep_findings(
     for row in rows {
         let field = |key: &str| row.get(key).filter(|v| js_truthy(v)).map(js_to_string);
         let (Some(rule), Some(file)) = (field("ruleId"), field("file")) else { continue };
-        let key = resolve_diff_key(&tool_path_to_app_path(&file, cwd, layout), path_map, layout);
+        let relative = !dirs.cwd.is_empty() && !file.starts_with('/');
+        let file = if relative { format!("{}/{file}", dirs.cwd) } else { file };
+        let key = tool_diff_key(&file, dirs.root, path_map, layout);
         if !scopes.applies(&rule, &key, layout) {
             continue;
         }
@@ -119,7 +130,7 @@ mod tests {
     fn run(rows: &[Value], block: Option<Value>, scopes: Value) -> Vec<Value> {
         let map = PathMap::from([("app/server/auth.ts".to_string(), "server/auth.ts".to_string())]);
         let rules = block_rule_set(block.as_ref(), &DEFAULT_BLOCK_RULES);
-        astgrep_findings(rows, &rules, &map, "/repo/app", &layout(), &RuleScopes::from_value(Some(&scopes)).unwrap())
+        astgrep_findings(rows, &rules, &map, &Dirs { root: "/repo", cwd: "/repo/app" }, &layout(), &RuleScopes::from_value(Some(&scopes)).unwrap())
     }
 
     fn gate(f: &Value) -> (Option<&str>, Option<bool>) {
@@ -148,6 +159,7 @@ mod tests {
         let rows = [Value::Null, json!(1), json!({ "ruleId": "r" }), json!({ "file": "a.ts" }), json!({ "ruleId": "r", "file": "a.ts" })];
         let got = run(&rows, None, json!({}));
         assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["file"], "app/a.ts", "каталога нет в layerDirs, префикс — от cwd ast-grep");
         assert_eq!((got[0]["line"].as_i64(), got[0]["severity"].as_str()), (Some(1), Some("major")));
     }
 

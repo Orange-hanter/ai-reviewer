@@ -121,7 +121,7 @@ pub fn select_lintable_entries(changed_paths: &[String], max: f64, layout: &Layo
     }
     let total = entries.len();
     entries.truncate(slice_len(total, max));
-    LintableSelection { entries, total, truncated: total as f64 > max }
+    LintableSelection { truncated: entries.len() < total, entries, total }
 }
 
 /// «Путь приложения → ключ diff».
@@ -179,6 +179,25 @@ pub fn tool_path_to_app_path(path: &str, root: &str, layout: &Layout) -> String 
         }
     }
     if is_absolute(&norm) { norm } else { normalize_app_path(&norm, layout) }
+}
+
+/// Ключ diff для файла из вывода линтера.
+///
+/// Путь вне `root` привязан к репозиторию только каталогом `app_dir`, а он может встретиться в пути
+/// несколько раз (`/srv/app/app/server/a.ts`) — тогда верен вариант, который линтеру и передавали.
+pub fn tool_diff_key(path: &str, root: &str, path_map: &PathMap, layout: &Layout) -> String {
+    let app_path = tool_path_to_app_path(path, root, layout);
+    if let Some(prefix) = layout.prefix().filter(|_| !path_map.contains_key(&app_path)) {
+        let norm = path.replace('\\', "/");
+        let mut rest = norm.as_str();
+        while let Some((_, tail)) = rest.split_once('/') {
+            if let Some(key) = path_map.get(tail).filter(|_| tail.starts_with(&prefix)) {
+                return key.clone();
+            }
+            rest = tail;
+        }
+    }
+    resolve_diff_key(&app_path, path_map, layout)
 }
 
 /// Путь файла → позиционный аргумент линтера. Пути приходят из диффа PR: файл
@@ -281,11 +300,10 @@ pub(crate) fn tool_finding(source: [&str; 2], rule_id: &str, file: &str, line: f
 }
 
 /// Вывод `eslint --format json` → находки.
-pub fn eslint_findings(files: &[Value], block_rules: &HashSet<String>, path_map: &PathMap, cwd: &str, layout: &Layout) -> Vec<Value> {
+pub fn eslint_findings(files: &[Value], block_rules: &HashSet<String>, path_map: &PathMap, root: &str, layout: &Layout) -> Vec<Value> {
     let mut findings = Vec::new();
     for file in files {
-        let app_path = tool_path_to_app_path(&string_or(file.get("filePath"), ""), cwd, layout);
-        let key = resolve_diff_key(&app_path, path_map, layout);
+        let key = tool_diff_key(&string_or(file.get("filePath"), ""), root, path_map, layout);
         for msg in file.get("messages").and_then(Value::as_array).into_iter().flatten() {
             let level = msg.get("severity");
             if !js_truthy(msg) || level.and_then(Value::as_f64) == Some(0.0) {
@@ -463,6 +481,21 @@ mod tests {
         ] {
             assert_eq!(tool_path_to_app_path(path, root, &l), want, "{path} от {root}");
         }
+    }
+
+    #[test]
+    fn path_outside_root_is_matched_to_linted_file() {
+        let l = layout("app");
+        let map = PathMap::from([("app/server/a.ts".to_string(), "server/a.ts".to_string())]);
+        assert_eq!(tool_diff_key("/srv/app/app/server/a.ts", "/other", &map, &l), "server/a.ts");
+        assert_eq!(tool_diff_key("/srv/app/server/a.ts", "/other", &map, &l), "server/a.ts");
+        assert_eq!(tool_diff_key("/srv/app/app/b.ts", "/other", &map, &l), "app/app/b.ts");
+    }
+
+    #[test]
+    fn dropped_files_are_always_reported() {
+        assert!(select_lintable_entries(&paths(&["a.ts"]), f64::NAN, &layout("")).truncated);
+        assert!(!select_lintable_entries(&paths(&["a.ts"]), 1.0, &layout("")).truncated);
     }
 
     #[test]
