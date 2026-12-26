@@ -156,29 +156,29 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
 }
 
-/// Путь из вывода линтера → путь от корня репозитория.
-pub fn tool_path_to_app_path(path: &str, cwd: &str, layout: &Layout) -> String {
+/// Путь из вывода линтера → путь от корня репозитория `root`.
+///
+/// Файл внутри `root` — всегда относительно него: каталог по имени `app_dir` бывает и в пути к
+/// самому checkout'у (`/srv/app/app/server/a.ts`), и поиск `/app/` нашёл бы его первым. Поиск — для
+/// путей вне `root`: линтер мог раскрыть симлинк или работать в другом контейнере.
+pub fn tool_path_to_app_path(path: &str, root: &str, layout: &Layout) -> String {
     let prefix = layout.prefix();
     let norm = path.replace('\\', "/");
-    if let Some(prefix) = &prefix {
-        if norm.starts_with(prefix) {
-            return norm;
+    if prefix.as_ref().is_some_and(|p| norm.starts_with(p)) {
+        return norm;
+    }
+    if is_absolute(&norm) {
+        let rel = relative(root, &norm);
+        if !rel.is_empty() && !rel.starts_with("..") {
+            return normalize_app_path(&rel, layout);
         }
+    }
+    if let Some(prefix) = &prefix {
         if let Some((_, rest)) = norm.split_once(&format!("/{prefix}")) {
             return format!("{prefix}{rest}");
         }
     }
-    if !is_absolute(&norm) {
-        return normalize_app_path(&norm, layout);
-    }
-    let rel = relative(cwd, &norm);
-    if prefix.is_some_and(|p| rel.starts_with(&p)) {
-        return rel;
-    }
-    if !rel.is_empty() && !rel.starts_with("..") {
-        return normalize_app_path(&rel, layout);
-    }
-    norm
+    if is_absolute(&norm) { norm } else { normalize_app_path(&norm, layout) }
 }
 
 /// Путь файла → позиционный аргумент линтера. Пути приходят из диффа PR: файл
@@ -236,10 +236,12 @@ pub fn tool_failure(label: &str, code: f64, stdout: &str, stderr: &str) -> (Opti
         return (None, None);
     }
     let raw = if stderr.is_empty() { stdout } else { stderr };
-    let msg = js_slice_utf16(js_trim(raw), 300);
+    let raw = js_trim(raw);
+    let msg = js_slice_utf16(raw, 300);
     let sep = if msg.is_empty() { "" } else { ": " };
     let log = format!("prescan {label} exit {}{sep}{msg}", js_number_to_string(code));
-    let error = if raw.is_empty() { "empty stdout" } else { js_trim(raw) };
+    // Пустой `error` читался бы как «ошибки нет».
+    let error = if raw.is_empty() { "empty stdout" } else { raw };
     (Some(log), Some(js_slice_utf16(error, 200)))
 }
 
@@ -445,15 +447,21 @@ mod tests {
     #[test]
     fn tool_paths_come_back_to_repo_root() {
         let l = layout("app");
-        for (path, cwd, want) in [
+        for (path, root, want) in [
             ("/repo/app/server/a.ts", "/repo", "app/server/a.ts"),
             ("server/a.ts", "/repo/app", "app/server/a.ts"),
             (r"C:\repo\app\server\a.ts", "/repo", "app/server/a.ts"),
             ("/repo/tools/a.ts", "/repo", "tools/a.ts"),
             ("/other/a.ts", "/repo", "/other/a.ts"),
             ("/repo", "/repo", "/repo"),
+            // Checkout лежит в каталоге с именем app_dir.
+            ("/srv/app/app/server/a.ts", "/srv/app", "app/server/a.ts"),
+            ("/srv/app/tools/a.ts", "/srv/app", "tools/a.ts"),
+            ("/app/server/a.ts", "/", "app/server/a.ts"),
+            // Другой корень: симлинк или контейнер.
+            ("/mnt/repo/app/docs/a.ts", "/repo", "app/docs/a.ts"),
         ] {
-            assert_eq!(tool_path_to_app_path(path, cwd, &l), want, "{path} от {cwd}");
+            assert_eq!(tool_path_to_app_path(path, root, &l), want, "{path} от {root}");
         }
     }
 
@@ -505,7 +513,7 @@ mod tests {
         assert_eq!(tool_failure("eslint", 0.0, "x", "y"), (None, None));
         let (log, error) = tool_failure("eslint", 2.0, "out", " boom\n");
         assert_eq!((log.as_deref(), error.as_deref()), (Some("prescan eslint exit 2: boom"), Some("boom")));
-        let (log, error) = tool_failure("ast-grep", 1.0, "", "");
+        let (log, error) = tool_failure("ast-grep", 1.0, " ", "\n");
         assert_eq!((log.as_deref(), error.as_deref()), (Some("prescan ast-grep exit 1"), Some("empty stdout")));
     }
 

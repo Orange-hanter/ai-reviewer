@@ -97,8 +97,8 @@ test('runEslintPrescan: упавший мост — error в результат�
   await withEslint('[]', async (cfg) => {
     const bin = join(process.cwd(), 'broken');
     await script(bin, 'exit 3\n');
+    const { AI_REVIEWER_PRESCAN_BIN: prevBin, AI_REVIEWER_PRESCAN_FORCE_JS: forced } = process.env;
     process.env.AI_REVIEWER_PRESCAN_BIN = bin;
-    const forced = process.env.AI_REVIEWER_PRESCAN_FORCE_JS;
     delete process.env.AI_REVIEWER_PRESCAN_FORCE_JS;
     try {
       const logs = [];
@@ -107,7 +107,8 @@ test('runEslintPrescan: упавший мост — error в результат�
       assert.ok(r.error);
       assert.match(logs.join('\n'), /prescan eslint failed \(fail-open\)/);
     } finally {
-      delete process.env.AI_REVIEWER_PRESCAN_BIN;
+      if (prevBin === undefined) delete process.env.AI_REVIEWER_PRESCAN_BIN;
+      else process.env.AI_REVIEWER_PRESCAN_BIN = prevBin;
       if (forced !== undefined) process.env.AI_REVIEWER_PRESCAN_FORCE_JS = forced;
     }
   });

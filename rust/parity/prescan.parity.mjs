@@ -6,10 +6,15 @@
  *
  * Входы псевдослучайные с фиксированным seed: профили (раскладка, scope и allow правил), пути диффа,
  * вывод eslint и ast-grep, находки LLM — вместе с полями чужих типов, пустыми и отсутствующими.
+ * Rust-owned, во входы не попадает: `/appDir/` в абсолютном пути раньше настоящего (JS берёт первое
+ * вхождение, даже внутри другого каталога), хвостовой слэш у пути линтера и вывод упавшего линтера
+ * из одних пробелов (JS отдаёт пустой `error`).
+ *
  * Счётчики веток держат от совпадения двух пустых ответов: PARITY_HITS=1 их печатает.
  */
 
 import { existsSync } from 'node:fs';
+import { relative } from 'node:path';
 import { defaultRustBin } from '../../lib/rust-bin.mjs';
 import { normalizeProfile, setProfile } from '../../lib/profile.mjs';
 import * as S from '../../lib/prescan-shared.mjs';
@@ -79,7 +84,15 @@ const NAMES = ['a.ts', 'a.TS', 'b.tsx', 'c.d.ts', 'a.test.js', 'README.md', '--c
 const path = () => pick(DIRS) + pick(NAMES);
 const cwd = process.cwd();
 const TOOL_ROOTS = ['', './', `${cwd}/`, `${cwd}/app/`, `${cwd}/../`, '/other/', '/x/app/', 'C:\\repo\\app\\', 'C:/repo/', `${cwd}/packages/api/`, `${cwd}//./`, '\\'];
-const toolPath = () => (rnd() < 0.04 ? cwd : pick(TOOL_ROOTS) + path());
+/** Путь внутри репозитория, где `/appDir/` стоит не в начале, или хвостовой слэш: см. Rust-owned. */
+const rustOwned = (raw) => raw.endsWith('/') || PROFILES.some(({ layout: { appDir } }) => appDir
+  && relative(cwd, raw).includes(`/${appDir}/`) && !relative(cwd, raw).startsWith('..'));
+const toolPath = () => {
+  for (;;) {
+    const raw = rnd() < 0.04 ? cwd : pick(TOOL_ROOTS) + path();
+    if (!rustOwned(raw)) return raw;
+  }
+};
 // Массива нет намеренно: message у обоих линтеров — строка, а общий js_to_string пишет массив иначе, чем JS.
 const TEXTS = ['', ' ', ' нельзя импортировать \n', "'x' is restricted", '\u00a0 a \ufeff', '😀'.repeat(200), 'строка\nдве', undefined, null, 0, 42, true, { a: 1 }];
 const LINES = [0, 1, 2, 3, 4, 10, 11, 12, 13, 1e21, -3, 2.5, '7', ' 8 ', 'x', null, undefined, true, [5], {}];
@@ -114,7 +127,7 @@ for (let i = 0; i < 260; i += 1) {
   // Линтер чаще называет файлы, которые ему передали.
   const linted = () => (sel.entries.length && rnd() < 0.7 ? `${pick(['', `${cwd}/`])}${pick(sel.entries).appPath}` : toolPath());
   const raw = linted();
-  const from = pick([undefined, cwd, `${cwd}/app`, '/repo', 'app']);
+  const from = pick([undefined, cwd, '/repo']);
   const back = check(`toolPathToAppPath ${tag} ${raw} от ${from}`, () => S.toolPathToAppPath(raw, from));
   hit('путь линтера переписан', back !== raw);
   hit('ключ diff отличается от пути', check(`resolveDiffKey ${tag} ${back}`, () => S.resolvePrescanDiffKey(back, pathMap)) !== back);
@@ -154,7 +167,7 @@ for (let i = 0; i < 260; i += 1) {
   const one = pick(llm);
   if (one) check(`findingLocationKey ${tag}`, () => P.findingLocationKey(one));
 
-  const out = { code: pick([0, 1, 2, 127]), stdout: pick(['', ' ', ' out\n', 'о'.repeat(400)]), stderr: pick(['', '\n', 'boom ', '😀'.repeat(301)]) };
+  const out = { code: pick([0, 1, 2, 127]), stdout: pick(['', ' out\n', 'о'.repeat(400)]), stderr: pick(['', 'boom ', '😀'.repeat(301)]) };
   check(`logToolFailure ${tag}`, () => {
     const logs = [];
     return [S.logToolFailure((s) => logs.push(s), 'eslint', out), logs];
