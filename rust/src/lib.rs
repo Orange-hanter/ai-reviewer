@@ -11,6 +11,7 @@
 pub mod absent_path;
 pub mod access_floor;
 pub mod actionability;
+pub mod astgrep;
 pub mod blast_findings;
 pub mod callees;
 pub mod config;
@@ -32,6 +33,7 @@ pub mod json_bin;
 pub mod json_repair;
 pub mod llm;
 pub mod metrics;
+pub mod prescan;
 pub mod prompt;
 pub mod prompt_layout;
 pub mod report;

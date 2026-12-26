@@ -2,6 +2,7 @@
 //! stdout, ошибка — код 2 и `{"error": "..."}` на stderr (её текст читает `rustModule` в
 //! lib/rust-bin.mjs).
 
+use std::collections::HashMap;
 use std::io::Read;
 
 use anyhow::{Context, Result};
@@ -47,6 +48,17 @@ pub fn text<'a>(obj: &'a Map<String, Value>, name: &str) -> &'a str {
 /// Числовой аргумент; NaN и ±Infinity приходят строками (в JSON их нет).
 pub fn number(obj: &Map<String, Value>, name: &str) -> f64 {
     obj.get(name).and_then(crate::findings::js_to_number).unwrap_or(f64::NAN)
+}
+
+/// Аргумент `pathMap`: пары строк `[...map]` из JS.
+pub fn path_map(obj: &Map<String, Value>) -> Result<HashMap<String, String>> {
+    array(obj, "pathMap")?
+        .iter()
+        .map(|pair| {
+            let at = |i: usize| pair.get(i).and_then(Value::as_str).map(String::from);
+            at(0).zip(at(1)).context("'pathMap': ожидается пара строк")
+        })
+        .collect()
 }
 
 /// Аргумент-предел `slice(0, n)`; отсутствие — `default`.
