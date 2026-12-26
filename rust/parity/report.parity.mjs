@@ -402,6 +402,16 @@ const summaryMatrix = [
     pr: { number: 1 }, headSha: 'newsha1', note: '', blockerClusters: [],
     priorRuns: Array.from({ length: 5 }, (_, i) => ({ sha: `old${i}`, counts: {}, added: 0, gone: 0 })),
   }],
+  // Возраст находки и номер прогона (RFC 13): копируются в футер, одна встреча не пишется.
+  ['футер: runIndex и возраст', cfg, {
+    reviews: [], outside: [], blastBlocks: [], files: sampleFiles,
+    allFindings: [
+      mkFinding(0, { seenCount: 6, firstSeenSha: 'aaa1111' }), mkFinding(1, { seenCount: 1, firstSeenSha: 'newsha1' }),
+      mkFinding(3, { seenCount: 2, firstSeenSha: '' }),
+    ],
+    pr: { number: 1 }, headSha: 'newsha1', note: '', blockerClusters: [],
+    priorFindings, priorRuns: runsHistory.slice(0, 4), priorSha: 'aaa1111', runIndex: 7,
+  }],
 ];
 
 // RFC 19: части PR без ревью из-за сбоя модели — degraded-блок и fail-open.
