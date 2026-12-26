@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::absent_path::{posix_dirname, posix_join};
 use crate::blast_findings::BLAST_PATH_EXTS;
-use crate::findings::{js_number_or_zero, js_trim};
+use crate::findings::{js_is_whitespace, js_number_or_zero, js_trim};
 use crate::report::{js_slice_utf16, utf16_len};
 use crate::structure_evidence::js_number_to_string;
 
@@ -58,11 +58,16 @@ fn is_unresolved_reply(reply: &str) -> bool {
     reply.contains("No unique node match") || reply.contains("No node matching") || ambiguous_reply_re().is_match(reply)
 }
 
+/// `[\w$]`.
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+}
+
 /// `/^[A-Za-z_$][\w$]*$/`.
 fn is_identifier(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_ascii_digit())
         && !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        && name.chars().all(is_word)
 }
 
 /// `/\.(?:m?[jt]sx?|cjs)$/`: файлы, где ищется namespace-вызов; Python граф связывает сам.
@@ -474,18 +479,23 @@ fn namespace_aliases(text: &str, importer: &str, target: &str) -> IndexSet<Strin
         .collect()
 }
 
-/// Номера строк (с 1) с вызовом `alias.symbol(`.
+/// Номера строк (с 1) с вызовом `alias.symbol(`. Без регекса: имена пишет автор PR, а выражение с
+/// именем в мегабайт не компилируется — и прогон падал бы целиком.
 fn alias_call_lines(text: &str, aliases: &IndexSet<String>, symbol: &str) -> Vec<usize> {
     if aliases.is_empty() || !is_identifier(symbol) {
         return Vec::new();
     }
-    let names: Vec<_> = aliases.iter().map(|a| regex::escape(a)).collect();
-    let call = engine_re(&format!(
-        r"(?:^|[^0-9A-Za-z_$.])(?:{})\.{}{{ws}}*\(",
-        names.join("|"),
-        regex::escape(symbol)
-    ));
-    text.split('\n').enumerate().filter(|(_, line)| call.is_match(line)).map(|(i, _)| i + 1).collect()
+    let member = format!(".{symbol}");
+    let calls = |line: &str| {
+        line.match_indices(&member).any(|(at, _)| {
+            let object = &line[..at];
+            let start = object.trim_end_matches(is_word).len();
+            line[at + member.len()..].trim_start_matches(js_is_whitespace).starts_with('(')
+                && !object[..start].ends_with('.')
+                && aliases.contains(&object[start..])
+        })
+    };
+    text.split('\n').enumerate().filter(|(_, line)| calls(line)).map(|(i, _)| i + 1).collect()
 }
 
 /// Вызовы `m.symbol(` в тексте файла `importer`, где `m` — namespace-алиас файла `target`. BLV-009:
@@ -497,20 +507,23 @@ pub fn find_namespace_calls(text: &str, importer: &str, target: &str, symbol: &s
     alias_call_lines(text, &namespace_aliases(text, importer, target), symbol)
 }
 
-/// Выражение «`symbol` объявлен»: `def`/`function`/`class`/`const`/… (Python, JS/TS, Go, Rust).
-fn definition_re(symbol: &str) -> Option<Regex> {
-    is_identifier(symbol).then(|| {
-        engine_re(&format!(
-            r"(?:^|[^0-9A-Za-z_$.])(?:def|function\*?|class|const|let|var|type|interface|enum|fn|func|struct|trait){{ws}}+{}(?:[^0-9A-Za-z_$]|$)",
-            regex::escape(symbol)
-        ))
-    })
-}
+/// После них через пробел стоит имя объявления (Python, JS/TS, Go, Rust).
+const DECL_KEYWORDS: [&str; 14] = [
+    "def", "function", "class", "const", "let", "var", "type", "interface", "enum", "fn", "func", "struct", "trait", "function*",
+];
 
 /// Объявлен ли `symbol` в тексте файла. Нужно, чтобы отличить символ файла, которого нет в графе, от
 /// реэкспорта (`export { foo } from './bar'`), где узел `foo` в чужом файле — законный seed.
 pub fn defines_symbol(text: &str, symbol: &str) -> bool {
-    definition_re(symbol).is_some_and(|re| re.is_match(text))
+    is_identifier(symbol)
+        && text.match_indices(symbol).any(|(at, _)| {
+            let before = text[..at].trim_end_matches(js_is_whitespace);
+            before.len() < at
+                && !text[at + symbol.len()..].starts_with(is_word)
+                && DECL_KEYWORDS.iter().any(|keyword| {
+                    before.strip_suffix(keyword).is_some_and(|head| !head.ends_with(|c| is_word(c) || c == '.'))
+                })
+        })
 }
 
 /// Для каждого символа — файлы из `files` (путь, текст), где он объявлен.
@@ -518,8 +531,8 @@ pub fn outside_definitions(files: &[(String, String)], symbols: &[String]) -> Ve
     symbols
         .iter()
         .map(|s| {
-            let Some(re) = definition_re(bare_label(s)) else { return Vec::new() };
-            files.iter().filter(|(_, text)| re.is_match(text)).map(|(path, _)| path.clone()).collect()
+            let name = bare_label(s);
+            files.iter().filter(|(_, text)| defines_symbol(text, name)).map(|(path, _)| path.clone()).collect()
         })
         .collect()
 }
@@ -968,8 +981,19 @@ mod tests {
         assert!(!defines_symbol("export { load } from './b'", "load"));
         assert!(!defines_symbol("function loader() {}", "load"));
         assert!(!defines_symbol("const a.b", "a.b"));
+        assert!(defines_symbol("function*\u{a0}load", "load"));
+        assert!(!defines_symbol("x.type load; mydef load; functionload", "load"));
         assert_eq!(find_namespace_calls("const m = require('../lib');\nm.go()", "src/a.cjs", "lib/index.ts", "go"), [2]);
         assert_eq!(find_namespace_calls("import * as m from 'lib'\nm.go()", "src/a.ts", "lib/index.ts", "go"), [0usize; 0]);
+    }
+
+    /// Имя в мегабайт не роняет разбор: автор PR не должен уметь оборвать прогон.
+    #[test]
+    fn huge_symbol_is_handled() {
+        let name = "a".repeat(2_000_000);
+        assert!(defines_symbol(&format!("function {name}() {{}}"), &name));
+        let text = format!("import * as m from './t';\nm.{name} (1)");
+        assert_eq!(find_namespace_calls(&text, "a.ts", "t.ts", &name), [2]);
     }
 
     #[test]

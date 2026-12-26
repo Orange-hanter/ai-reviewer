@@ -1,6 +1,6 @@
 //! Мост lib/graphify.mjs → `ai_reviewer::graphify`.
 //!
-//! `graph` во всех операциях — `graphPayload(index)` из обёртки или null, если граф не прочитан.
+//! `graph` — `graphPayload(index)` из обёртки или null, если граф не прочитан; для `plan` обязателен.
 //!
 //! Операции:
 //!   plan               {graph, symbols, changedPaths}            → {outsidePaths, symbols: [{own, importers}]}
