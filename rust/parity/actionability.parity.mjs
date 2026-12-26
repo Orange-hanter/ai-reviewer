@@ -107,6 +107,23 @@ function checkRoute(label, findings, files, cfg) {
   compare(`routeFindings ${label} mutations`, jsState, rustState);
 }
 
+/** Скоринг отдельной фазой, затем маршрут по записанному скору: итог обязан совпасть с одной фазой. */
+function checkTwoPhase(label, findings, files, cfg) {
+  const ctx = cfg.ctx || {};
+  const jsInput = j(findings);
+  runJs(A.scoreFindings, jsInput, ctx);
+  const rustInput = j(findings);
+  A.scoreFindings(rustInput, ctx);
+  compare(`scoreFindings ${label} mutations`, j(jsInput), j(rustInput));
+  const onePhase = j(findings);
+  const expected = j(A.routeFindings(onePhase, files, cfg));
+  const js = j(runJs(A.routeFindings, jsInput, files, { ...cfg, prescored: true }).value);
+  const rust = j(A.routeFindings(rustInput, files, { ...cfg, prescored: true }));
+  compare(`prescored ${label} js = rust`, js, rust);
+  compare(`prescored ${label} = одна фаза`, expected, rust);
+  compare(`prescored ${label} mutations`, j(onePhase), j(rustInput));
+}
+
 function checkClassify(label, cfg, findings, files, ctx) {
   const jsInput = j(findings);
   const js = j(runJs((c) => F.createFindingsFormatter(c).classify(jsInput, files, ctx), cfg).value);
@@ -265,6 +282,20 @@ checkRoute('string line coercion', [
   { file: 'foo.ts', line: '1', severity: 'major', confidence: 0.9, model: 'm' },
   { file: 'foo.ts', line: 'x', severity: 'major', confidence: 0.9, model: 'm' },
 ], sampleFiles, {});
+
+checkTwoPhase('fixtures', allFixtureFindings.map((x) => x.f), sampleFiles, { ctx: { fileClass: () => 'logic' } });
+checkTwoPhase('empty', [], sampleFiles, {});
+checkTwoPhase('пометка verifier-стадии снята', [
+  mkMinor(1, { actionabilityPromoted: true, actionabilityScore: 3, verifierStatus: 'verified' }),
+  mkMinor(2, { actionabilityPromoted: true, confidence: 0.1, consensus: false }),
+], authFiles, { ctx: { priorKeys: new Set(['server/auth.ts:1']) } });
+// Записанный скор важнее пересчёта; чужой текст сигнала — пересчёт.
+checkRoute('prescored: записанный скор', [
+  { file: 'server/auth.ts', line: 10, severity: 'minor', actionabilityScore: 6, actionabilityReasons: ['verifier подтвердил находку'] },
+  { file: 'server/auth.ts', line: 20, severity: 'minor', actionabilityScore: 9, actionabilityReasons: ['неизвестный сигнал'] },
+  { file: 'server/auth.ts', line: 30, severity: 'minor', confidence: 0.9 },
+  { file: 'server/auth.ts', line: 40, severity: 'minor', actionabilityScore: 9 },
+], authFiles, { prescored: true });
 
 // ---------------------------------------------------------------------------
 // Корпус 4: classify / findingBlock через createFindingsFormatter

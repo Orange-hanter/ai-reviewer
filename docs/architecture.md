@@ -118,6 +118,7 @@ flowchart TB
 подтверждение prescan'ом на той же строке, вердикт verifier'а, повтор с прошлого прогона,
 независимый консенсус моделей, чувствительная зона файла, наличие конкретного фикса.
 Порог — `REVIEW_ACTIONABILITY_MIN`, веса — в [`lib/actionability.mjs`](../lib/actionability.mjs).
+Скор один на прогон: `scoreFindings` пишет его в каждую находку после verifier'а, маршрут берёт готовый.
 
 ### Blast-radius по графу кода
 

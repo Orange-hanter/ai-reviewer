@@ -13,6 +13,7 @@ import { defaultRustBin } from '../lib/rust-bin.mjs';
 
 const { createReviewPipeline, loadReviewConfig, runGateResolution, MARKERS } = await import('../index.mjs');
 const { buildGraphIndex } = await import('../lib/graphify.mjs');
+const { createFindingsFormatter } = await import('../lib/findings.mjs');
 
 const ENV = {
   OLLAMA_API_KEY: 'k',
@@ -1278,6 +1279,39 @@ test('verifier: minor со скором 3 (ниже порога маршрут�
     [['foo.ts', 2]],
     '3 + вес(verified)=3 → 6 ≥ 4: находка занимает строку',
   );
+});
+
+test('actionability: к маршруту скор есть у каждой находки и уже учитывает verifier, второй раз не считается (GATE-026)', async () => {
+  const review = advisoryMinorReview();
+  review.findings.push(
+    { file: 'foo.ts', line: 3, severity: 'critical', title: 'реальный баг', body: 'npe', confidence: 0.9, model: 'm1' },
+    { file: 'foo.ts', line: 1, severity: 'nit', title: 'имя', body: '', confidence: 0.1, model: 'm1' },
+  );
+  let before;
+  const { calls } = await runPipeline({
+    diff: CODE_DIFF,
+    reviews: [review],
+    verifyFindings: async (candidates) => candidates.map((_, i) => ({ candidateIndex: i, decision: 'verified' })),
+    env: { REVIEW_VERIFIER: '1' },
+    mutateDeps: (deps) => {
+      const real = createFindingsFormatter({ inlineOn: ['critical', 'major'], actionability: { threshold: 4, maxAdvisoryInline: 5 } });
+      deps.findingsFmt = {
+        ...real,
+        classify: (findings, files, ctx, opts) => {
+          before = findings.map((f) => ({ line: f.line, score: f.actionabilityScore, promoted: f.actionabilityPromoted, verified: f.verifierStatus === 'verified' }));
+          // Подменённый скор виден в маршруте — значит, маршрут берёт записанный, а не считает свой.
+          findings.find((f) => f.line === 2).actionabilityScore = 0;
+          return real.classify(findings, files, ctx, opts);
+        },
+      };
+    },
+  });
+  assert.deepEqual(before.sort((a, b) => a.line - b.line), [
+    { line: 1, score: 4, promoted: undefined, verified: true },
+    { line: 2, score: 6, promoted: undefined, verified: true },
+    { line: 3, score: 5, promoted: undefined, verified: true },
+  ]);
+  assert.deepEqual(calls.postReview[0].inline.map((c) => c.line).sort(), [1, 3], 'строка 2 со скором 0 в строку не идёт');
 });
 
 test('verifier: REVIEW_VERIFY_ADVISORY_MIN=99 — та же находка до verifier не доезжает и в строку не идёт', async () => {
