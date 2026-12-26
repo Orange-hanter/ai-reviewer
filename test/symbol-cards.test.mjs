@@ -1,6 +1,7 @@
 // Карточки символов (RFC 14, шаг 2): извлечение вызовов, лексер конца объявления, отбор,
 // хэш входа без номеров строк и проводка через пайплайн. Запуск: node --test test/symbol-cards.test.mjs
 import './helpers/reference-profile.mjs';
+import { timingBudget } from './helpers/timing.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile, rm } from 'node:fs/promises';
@@ -60,7 +61,8 @@ test('разбор текста автора PR не проваливается 
   for (const [label, fn] of Object.entries(cases)) {
     const t0 = performance.now();
     fn();
-    assert.ok(performance.now() - t0 < 500, label);
+    // В замер входит запуск бинаря и передача ему текста (до 5 МБ) — порог с поправкой на раннер.
+    assert.ok(performance.now() - t0 < timingBudget(500), label);
   }
 });
 
