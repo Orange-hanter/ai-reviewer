@@ -9,7 +9,7 @@
  * Rust-owned, во входы не попадает: `/appDir/` в абсолютном пути раньше настоящего (JS берёт первое
  * вхождение, даже внутри другого каталога), хвостовой слэш у пути линтера и вывод упавшего линтера
  * из одних пробелов (JS отдаёт пустой `error`), лимит NaN или меньше нуля, cwd ast-grep (JS не
- * возвращает appDir каталогам вне layerDirs).
+ * возвращает appDir каталогам вне layerDirs), обратный слэш в POSIX-пути (JS читает его как `/`).
  *
  * Счётчики веток держат от совпадения двух пустых ответов: PARITY_HITS=1 их печатает.
  */
@@ -84,7 +84,7 @@ const DIRS = ['', 'app/', 'app/server/', 'server/', 'client/x/', 'src/', 'packag
 const NAMES = ['a.ts', 'a.TS', 'b.tsx', 'c.d.ts', 'a.test.js', 'README.md', '--config=evil.ts', 'имя 1.ts', '😀.ts', 'x', ''];
 const path = () => pick(DIRS) + pick(NAMES);
 const cwd = process.cwd();
-const TOOL_ROOTS = ['', './', `${cwd}/`, `${cwd}/app/`, `${cwd}/../`, '/other/', '/x/app/', 'C:\\repo\\app\\', 'C:/repo/', `${cwd}/packages/api/`, `${cwd}//./`, '\\'];
+const TOOL_ROOTS = ['', './', `${cwd}/`, `${cwd}/app/`, `${cwd}/../`, '/other/', '/x/app/', 'C:\\repo\\app\\', 'C:/repo/', `${cwd}/packages/api/`, `${cwd}//./`];
 /** Путь внутри репозитория, где `/appDir/` стоит не в начале, или хвостовой слэш: см. Rust-owned. */
 const rustOwned = (raw) => raw.endsWith('/') || PROFILES.some(({ layout: { appDir } }) => appDir
   && relative(cwd, raw).includes(`/${appDir}/`) && !relative(cwd, raw).startsWith('..'));

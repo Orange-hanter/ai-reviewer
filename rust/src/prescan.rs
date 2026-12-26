@@ -152,8 +152,25 @@ fn relative(from: &str, to: &str) -> String {
     up.chain(to.iter().skip(common).copied()).collect::<Vec<_>>().join("/")
 }
 
+fn is_windows(path: &str) -> bool {
+    path.starts_with(r"\\") || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
+/// Разделители — `/`. Обратный слэш заменяется только в пути Windows: в POSIX это символ имени, и
+/// файл `app/server\net.ts` из PR выдал бы себя за `app/server/net.ts` из `astgrep.allow`.
+fn with_slashes(path: &str) -> String {
+    if is_windows(path) { path.replace('\\', "/") } else { path.into() }
+}
+
 fn is_absolute(path: &str) -> bool {
-    path.starts_with('/') || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+    path.starts_with('/') || is_windows(path)
+}
+
+/// Абсолютный путь внутри `root` → путь от `root`.
+fn inside_root(path: &str, root: &str) -> Option<String> {
+    let rel = relative(root, path);
+    let outside = !path.starts_with('/') || rel.is_empty() || rel == ".." || rel.starts_with("../");
+    (!outside).then_some(rel)
 }
 
 /// Путь из вывода линтера → путь от корня репозитория `root`.
@@ -163,15 +180,12 @@ fn is_absolute(path: &str) -> bool {
 /// путей вне `root`: линтер мог раскрыть симлинк или работать в другом контейнере.
 pub fn tool_path_to_app_path(path: &str, root: &str, layout: &Layout) -> String {
     let prefix = layout.prefix();
-    let norm = path.replace('\\', "/");
+    let norm = with_slashes(path);
     if prefix.as_ref().is_some_and(|p| norm.starts_with(p)) {
         return norm;
     }
-    if is_absolute(&norm) {
-        let rel = relative(root, &norm);
-        if !rel.is_empty() && !rel.starts_with("..") {
-            return normalize_app_path(&rel, layout);
-        }
+    if let Some(rel) = inside_root(&norm, root) {
+        return normalize_app_path(&rel, layout);
     }
     if let Some(prefix) = &prefix {
         if let Some((_, rest)) = norm.split_once(&format!("/{prefix}")) {
@@ -185,10 +199,12 @@ pub fn tool_path_to_app_path(path: &str, root: &str, layout: &Layout) -> String 
 ///
 /// Путь вне `root` привязан к репозиторию только каталогом `app_dir`, а он может встретиться в пути
 /// несколько раз (`/srv/app/app/server/a.ts`) — тогда верен вариант, который линтеру и передавали.
+/// Внутри `root` путь известен точно, и подбирать его нельзя: находка ушла бы в чужой файл.
 pub fn tool_diff_key(path: &str, root: &str, path_map: &PathMap, layout: &Layout) -> String {
     let app_path = tool_path_to_app_path(path, root, layout);
-    if let Some(prefix) = layout.prefix().filter(|_| !path_map.contains_key(&app_path)) {
-        let norm = path.replace('\\', "/");
+    let norm = with_slashes(path);
+    let guess = is_absolute(&norm) && inside_root(&norm, root).is_none() && !path_map.contains_key(&app_path);
+    if let Some(prefix) = layout.prefix().filter(|_| guess) {
         let mut rest = norm.as_str();
         while let Some((_, tail)) = rest.split_once('/') {
             if let Some(key) = path_map.get(tail).filter(|_| tail.starts_with(&prefix)) {
@@ -490,6 +506,16 @@ mod tests {
         assert_eq!(tool_diff_key("/srv/app/app/server/a.ts", "/other", &map, &l), "server/a.ts");
         assert_eq!(tool_diff_key("/srv/app/server/a.ts", "/other", &map, &l), "server/a.ts");
         assert_eq!(tool_diff_key("/srv/app/app/b.ts", "/other", &map, &l), "app/app/b.ts");
+    }
+
+    #[test]
+    fn file_in_repo_cannot_pose_as_another() {
+        let l = layout("app");
+        let map = PathMap::from([("app/server/net.ts".to_string(), "app/server/net.ts".to_string())]);
+        for file in [r"app/server\net.ts", r"app/x\app/server/net.ts", "x/app/server/net.ts", "..x/app/server/net.ts"] {
+            assert_eq!(tool_diff_key(&format!("/repo/{file}"), "/repo", &map, &l), file);
+        }
+        assert_eq!(tool_diff_key(r"x\app/server/net.ts", "/repo", &map, &l), r"x\app/server/net.ts");
     }
 
     #[test]
