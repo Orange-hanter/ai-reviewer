@@ -122,7 +122,7 @@ impl<'a> BlastFindingsOpts<'a> {
 }
 
 /// JS Number→JSON: целые печатаются без `.0` (как `JSON.stringify` в V8).
-fn num_json(x: f64) -> Value {
+pub fn num_json(x: f64) -> Value {
     if x == x.trunc() && x.abs() < 9.0e15 {
         json!(x as i64)
     } else {

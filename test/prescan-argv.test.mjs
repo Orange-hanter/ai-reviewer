@@ -1,5 +1,6 @@
 // Пути изменённых файлов приходят из диффа PR и уходят в argv eslint/ast-grep.
-// Файл `app/--config=evil.ts` не должен стать опцией линтера.
+// Файл `app/--config=evil.ts` не должен стать опцией линтера, а текст из кода PR — сорвать разбор
+// вывода линтера.
 
 import './helpers/reference-profile.mjs';
 import { test } from 'node:test';
@@ -67,5 +68,47 @@ test('runAstgrepPrescan: путь из диффа с ведущим дефисо
     });
     assert.equal(r.error, undefined, JSON.stringify(r));
     assert.equal(r.scanned, 1);
+  });
+});
+
+/** Каталог с фиктивным eslint, который печатает `stdout`. */
+async function withEslint(stdout, fn) {
+  await inTmp(async (dir) => {
+    await mkdir(join(dir, 'app/node_modules/eslint'), { recursive: true });
+    await writeFile(join(dir, 'app/node_modules/eslint/package.json'), '{}');
+    await writeFile(join(dir, 'app/out.json'), stdout);
+    await script(join(dir, 'app/node_modules/.bin/eslint'), 'cat out.json\nexit 1\n');
+    await fn({ prescan: { enabled: true, appDir: 'app', maxFiles: 30 } });
+  });
+}
+
+test('runEslintPrescan: непарный суррогат в сообщении не прячет блокирующую находку', async () => {
+  // import '\ud83d' в коде PR: eslint цитирует строку, JSON пишет её как \ud83d.
+  const stdout = '[{"filePath":"app/server/a.ts","messages":[{"ruleId":"no-restricted-imports","severity":2,'
+    + '"line":3,"message":"\'\\ud83d\' import is restricted"}]}]';
+  await withEslint(stdout, async (cfg) => {
+    const r = await runEslintPrescan(['app/server/a.ts'], cfg);
+    assert.equal(r.error, undefined);
+    assert.deepEqual(r.findings.map((f) => [f.file, f.line, f.prescanBlock]), [['app/server/a.ts', 3, true]]);
+  });
+});
+
+test('runEslintPrescan: упавший мост — error в результате, а не исключение мимо гейта', async () => {
+  await withEslint('[]', async (cfg) => {
+    const bin = join(process.cwd(), 'broken');
+    await script(bin, 'exit 3\n');
+    process.env.AI_REVIEWER_PRESCAN_BIN = bin;
+    const forced = process.env.AI_REVIEWER_PRESCAN_FORCE_JS;
+    delete process.env.AI_REVIEWER_PRESCAN_FORCE_JS;
+    try {
+      const logs = [];
+      const r = await runEslintPrescan(['app/server/a.ts'], cfg, (s) => logs.push(s));
+      assert.deepEqual(r.findings, []);
+      assert.ok(r.error);
+      assert.match(logs.join('\n'), /prescan eslint failed \(fail-open\)/);
+    } finally {
+      delete process.env.AI_REVIEWER_PRESCAN_BIN;
+      if (forced !== undefined) process.env.AI_REVIEWER_PRESCAN_FORCE_JS = forced;
+    }
   });
 });
