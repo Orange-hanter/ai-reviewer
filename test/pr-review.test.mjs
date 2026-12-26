@@ -192,6 +192,33 @@ test('Graphify: отсутствует graph.json → graph_missing, без вы
   assert.equal(calls.length, 0, 'affected/git не вызываем без графа');
 });
 
+test('Graphify: упавший Rust-мост — сбой blast по всем символам, а не конец прогона', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'graphify-crash-'));
+  const bin = join(dir, 'graphify');
+  writeFileSync(bin, '#!/bin/sh\ncat >/dev/null\nexit 101\n', { mode: 0o755 });
+  const keys = ['AI_REVIEWER_GRAPHIFY_BIN', 'AI_REVIEWER_GRAPHIFY_FORCE_JS'];
+  const saved = keys.map((k) => process.env[k]);
+  process.env.AI_REVIEWER_GRAPHIFY_BIN = bin;
+  delete process.env.AI_REVIEWER_GRAPHIFY_FORCE_JS;
+  try {
+    const { blocks, metrics } = await createGraphifyClient({
+      graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md' },
+      limits: { concurrency: 2, godNodeThreshold: 20, maxDepsPerSymbol: 20 },
+    }, {
+      execFileP: async () => ({ stdout: 'No affected nodes found' }), readFile: async () => '{"nodes":[],"links":[]}', access: async () => {},
+    }).buildBlastRadius(['foo', 'bar']);
+    assert.deepEqual(blocks, []);
+    assert.deepEqual(metrics.skip_reasons, { graphify_error: 2 });
+    assert.equal(blastUnavailableReason(metrics), 'graphify_error', 'REVIEW_BLAST_REQUIRED блокирует и при упавшем мосте');
+  } finally {
+    keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Graphify: blastUnavailableReason — инфра-сбой отличается от «зависимых нет»', async () => {
   const cfg = {
     graphify: { bin: 'gf', graph: 'graph.json', report: 'GRAPH_REPORT.md', depth: 2, dropAmbiguous: true },

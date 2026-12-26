@@ -18,7 +18,7 @@ import { routeFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/
 import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, anyExportsUnderOtherName } from './lib/context-window.mjs';
 import { collectCallees } from './lib/callees.mjs';
 import {
-  buildSymbolCards, createLineReader, selectChunkCards, symbolCardsHashInput, symbolCardsOutcome, isAbsenceClaim,
+  buildSymbolCards, createLineReader, selectChunkCards, symbolCardsHashInputs, symbolCardsOutcome,
 } from './lib/symbol-cards.mjs';
 import { applyRefutation, formatRefutationLog } from './lib/specialists.mjs';
 import { createPrescanRunner, dedupeAgainstPrescan, formatPrescanLog } from './lib/prescan.mjs';
@@ -882,7 +882,7 @@ export function createReviewPipeline(cfg, deps = {}) {
       // фича включена: карточек нет не потому, что код изменился, — берём вход карточек из
       // прошлого прогона, иначе каждый такой сбой заново ревьюил бы все JS/TS-файлы PR
       // (аудит RFC 14, п. 1.9). Перенесённые находки получены С карточками — это не хуже.
-      let cardsInput = symbolCards ? new Map([...symbolCards.byPath].map(([p, cards]) => [p, symbolCardsHashInput(cards)])) : null;
+      let cardsInput = symbolCards ? symbolCardsHashInputs(symbolCards.byPath) : null;
       let cardsTargets = symbolCards
         ? Object.fromEntries([...symbolCards.byPath].map(([p, cards]) => [p, [...new Set(cards.map((c) => c.path))]]))
         : null;
@@ -1367,7 +1367,7 @@ export function createReviewPipeline(cfg, deps = {}) {
       // пишется и при выключенных карточках: это база для сравнения.
       obs.logEvent('symbol_cards_outcome', symbolCards
         ? { enabled: true, ...symbolCardsOutcome({ chunks, llmFindings, finalFindings: allFindings, inline }) }
-        : { enabled: false, llm: { findings: llmFindings.length, absenceClaims: llmFindings.filter(isAbsenceClaim).length } });
+        : { enabled: false, llm: { findings: llmFindings.length, absenceClaims: symbolCardsOutcome({ llmFindings }).llm.absenceClaims } });
       logActionabilityDistribution(obs, {
         findings: allFindings,
         inlineCount: inline.length,

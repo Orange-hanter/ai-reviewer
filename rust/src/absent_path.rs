@@ -314,7 +314,7 @@ pub fn posix_dirname(path: &str) -> String {
 }
 
 /// `path.posix.join(a, b)`: пустые аргументы пропускаются.
-fn posix_join(a: &str, b: &str) -> String {
+pub fn posix_join(a: &str, b: &str) -> String {
     let joined = match (a.is_empty(), b.is_empty()) {
         (true, true) => return ".".to_string(),
         (false, true) => a.to_string(),
