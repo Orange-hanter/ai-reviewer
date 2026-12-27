@@ -43,6 +43,7 @@ pub mod prescan;
 pub mod prompt;
 pub mod prompt_layout;
 pub mod report;
+pub mod review_mcp;
 pub mod router;
 pub mod specialists;
 pub mod structure_assessments;
