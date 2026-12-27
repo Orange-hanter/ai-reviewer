@@ -159,6 +159,15 @@ test('shadow: исход гейта и находки не меняются, р�
   assert.deepEqual([soft, strong], before);
 });
 
+test('пометки прошлого вердикта не переживают новый', () => {
+  const stale = { judgeReleased: true, judgePromoted: true, judgeReason: 'прошлый прогон', carriedOver: true };
+  for (const [verdict, opts] of [[block(), {}], [pass(), { shadow: true }], [null, {}]]) {
+    const soft = f(1, stale);
+    judge([soft], [soft], verdict, opts);
+    assert.deepEqual(soft, f(1, { carriedOver: true }));
+  }
+});
+
 test('вердикт не теряет находок, блокер не из набора — ошибка', () => {
   const set = [f(1), minor(10)];
   judge(set, [set[0]], pass());
