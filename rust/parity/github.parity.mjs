@@ -163,6 +163,17 @@ await scenario('upsert: маркер на второй странице (отн�
   (c) => c.upsertSticky(stickyBody({ findings: [], runs: [], sha: 'new' })),
 );
 
+await scenario('upsert: тело без футера поверх отчёта → данные прошлого прогона перенесены',
+  (e) => {
+    if (e.method === 'GET') return [200, {}, [{ id: 42, body: stickyBody({ findings: [{ file: 'a.ts', line: 1, title: 'x' }], runs: [{ sha: 'old' }], sha: 'old', runIndex: 7 }), user: BOT }]];
+    assert.equal(e.method, 'PATCH');
+    const sent = typeof e.body === 'string' ? JSON.parse(e.body) : e.body;
+    assert.match(sent.body, /-prior-data:.*"runIndex":7/);
+    return [200, {}, { id: 42 }];
+  },
+  (c) => c.upsertSticky(`${MARKERS.review}\nзаметка`),
+);
+
 // --- 2. post-then-delete ---
 
 const inlineScript = (e) => {

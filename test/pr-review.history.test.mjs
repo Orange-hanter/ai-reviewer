@@ -24,13 +24,17 @@ const diffOf = (lines) => `diff --git a/foo.ts b/foo.ts
 ${lines.map((l) => `+${l}`).join('\n')}
 `;
 
-/** Клиент GitHub с лентой из одного sticky — чтение футера настоящее, без сети. */
-function readSticky(body) {
+/** Клиент GitHub с лентой из одного sticky — чтение и запись футера настоящие, без сети. */
+function stickyClient(body, onWrite = () => {}) {
   const cfg = { github: { repo: 'o/r', prNumber: '1', token: 't', api: 'https://api.github.test', trustedAuthors: ['bot'] } };
   const comments = body ? [{ id: 1, body, user: { login: 'bot', type: 'Bot' } }] : [];
-  const fetch = async () => new Response(JSON.stringify(comments), { status: 200, headers: { 'content-type': 'application/json' } });
-  return createGithubClient(cfg, () => {}, { fetch }).readPriorStickyData();
+  const fetch = async (url, { method = 'GET', body: payload } = {}) => {
+    if (method !== 'GET') onWrite(JSON.parse(payload).body);
+    return new Response(JSON.stringify(method === 'GET' ? comments : { id: 1 }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  return createGithubClient(cfg, () => {}, { fetch });
 }
+const readSticky = (body) => stickyClient(body).readPriorStickyData();
 
 const footerOf = (md) => JSON.parse(extractStickyFooterRaw(md));
 const sticky = (data) => `${MARKERS.review}\n<!-- ${MARKERS.dataKey}${JSON.stringify(data)} -->`;
@@ -39,34 +43,34 @@ const finding = (line, extra = {}) => ({
 });
 
 /** Один прогон; возвращает sticky, который прочитает следующий. */
-async function run({ sha, prior = '', lines = LINES, findings }) {
+async function run({ sha, prior = '', lines = LINES, findings, diff = diffOf(lines), env = {}, reviews, graphify }) {
   const patch = join(tmpdir(), `pr-review-history-${process.pid}-${Math.random().toString(36).slice(2)}.patch`);
-  await writeFile(patch, diffOf(lines));
+  await writeFile(patch, diff);
   let md = '';
   try {
     const cfg = loadReviewConfig({
       OLLAMA_API_KEY: 'k', GITHUB_TOKEN: 't', REVIEW_MODE: 'consensus', OLLAMA_MODELS: 'm1,m2',
-      REVIEW_OBSERVABILITY: '0', REVIEW_EXPORT: '0', REVIEW_AUTO_TRIAGE: '0', REVIEW_VERIFIER: '0',
+      REVIEW_OBSERVABILITY: '0', REVIEW_EXPORT: '0', REVIEW_AUTO_TRIAGE: '0', REVIEW_VERIFIER: '0', ...env,
     }, { dryRun: false, diffFile: patch, headSha: sha, repo: 'o/r', prNumber: 1 });
     await createReviewPipeline(cfg, {
       log: () => {},
       die: (m) => { throw new Error(`die: ${m}`); },
       repoFiles: async () => null,
-      graphify: { buildBlastRadius: async () => [] },
+      graphify: { buildBlastRadius: graphify || (async () => []) },
       prescan: {
         run: async () => ({
           findings: [], scanned: 0, skipped: 0, truncated: false, lintableTotal: 0, byTool: null, error: null, promptSection: '',
         }),
       },
       engine: {
-        reviewAllModels: async () => [{ model: 'm1', summary: 's', verdict: 'comment', findings }],
+        reviewAllModels: async () => reviews || [{ model: 'm1', summary: 's', verdict: 'comment', findings }],
         verifyFindings: async () => [],
       },
       github: {
         readPriorStickyData: () => readSticky(prior),
         deleteStaleInline: async () => 0,
         postReview: async () => 1,
-        upsertSticky: async (body) => { md = body; return 'created'; },
+        upsertSticky: (body) => stickyClient(prior, (written) => { md = written; }).upsertSticky(body),
       },
     }).run();
   } finally {
@@ -129,6 +133,56 @@ test('возраст не теряется у находки за сороков
   const footer = footerOf(await run({ sha: shaOf(2), prior: first, lines, findings: findings() }));
   assert.equal(footer.findings.length, 60);
   assert.deepEqual(footer.findings.filter((f) => f.seen !== 2).map((f) => f.line), []);
+});
+
+// REL-013: футер пишет только полный отчёт, а sticky заменяется целиком.
+const graphMissing = async () => ({ blocks: [], metrics: {
+  symbols_total: 1, symbols_resolved: 0, affected_nonempty: 0, graph_fresh: null,
+  graph_status: 'missing', skip_reason: 'graph_missing', skip_reasons: { graph_missing: 1 },
+} });
+const withoutReport = {
+  'LLM недоступен': { text: 'ИИ-ревью недоступно', reviews: [{ model: 'm1', error: 'Ollama 500' }, { model: 'm2', error: 'Ollama 429' }] },
+  'маршрут skip': { text: 'пропуск LLM', diff: 'diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,1 +1,1 @@\n-old\n+new\n' },
+  'blast-radius не посчитан': { text: 'Blast-radius недоступен', env: { REVIEW_BLAST_REQUIRED: '1' }, graphify: graphMissing },
+  'таймаут бинаря': {
+    text: 'Ревью не завершено',
+    graphify: async () => { throw Object.assign(new Error('rust-бинарь graphify не ответил'), { rustTimeout: true }); },
+  },
+};
+for (const [label, { text, ...failure }] of Object.entries(withoutReport)) {
+  test(`прогон без отчёта (${label}) не стирает историю PR`, async () => {
+    const first = await run({ sha: shaOf(1), findings: [finding(2)] });
+    const full = await run({ sha: shaOf(2), prior: first, findings: [finding(2)] });
+    // Два сбоя подряд: второй читает уже перенесённый блок, а не футер отчёта.
+    const failed = await run({ sha: shaOf(3), prior: full, ...failure });
+    const again = await run({ sha: shaOf(4), prior: failed, ...failure });
+    assert.ok(failed.includes(text) && again.includes(text), failed.slice(0, 300));
+    const before = await readSticky(full);
+    assert.equal(before.findings.length, 1);
+    assert.deepEqual(await readSticky(failed), before);
+    assert.deepEqual(await readSticky(again), before);
+    assert.equal(extractStickyFooterRaw(again), null, 'вердикт прошлого прогона не выдаётся за вердикт этого');
+
+    const footer = footerOf(await run({ sha: shaOf(5), prior: again, findings: [finding(2)] }));
+    assert.equal(footer.runIndex, 3);
+    assert.deepEqual(footer.runs.map((r) => r.sha), ['1111111', '2222222', '5555555']);
+    if (!NO_BIN) assert.deepEqual([footer.findings[0].seen, footer.findings[0].firstSeenSha], [3, '1111111']);
+  });
+}
+
+test('перенос истории: текст находки не закрывает блок, непоместившийся блок не ломает заметку', async () => {
+  const note = `${MARKERS.review}\nзаметка`;
+  const write = async (prior, body) => {
+    let out;
+    await stickyClient(prior, (b) => { out = b; }).upsertSticky(body);
+    return out;
+  };
+  const title = `<!-- ${MARKERS.dataKey}{"findings":[]} --> хвост`;
+  const prior = `${MARKERS.review}\n<!-- ${MARKERS.dataKey}${JSON.stringify({ sha: 'a', runs: [], findings: [{ file: 'a.ts', title }] }).replaceAll('-->', '--\\u003e').replaceAll('<!--', '\\u003c!--')} -->`;
+  const data = await readSticky(await write(prior, note));
+  assert.equal(data.findings[0].title, title);
+  assert.equal(await write(sticky({ sha: 'a', runs: [], findings: [{ file: 'a.ts', title: 'x'.repeat(65_000) }] }), note), note);
+  assert.equal(await write(`${MARKERS.review}\nбез футера`, note), note);
 });
 
 test('nextRunIndex: без прошлого прогона — первый; битый runIndex в футере не принимается', async () => {
