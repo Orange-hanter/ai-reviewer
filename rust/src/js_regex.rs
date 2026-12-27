@@ -28,6 +28,13 @@ impl JsRegex {
         self.0.find(text)?.group(n).map(|r| &text[r])
     }
 
+    /// Число совпадений и текст первого, как `text.match(re)` с флагом `g`.
+    pub fn count<'t>(&self, text: &'t str) -> (usize, Option<&'t str>) {
+        let mut found = self.0.find_iter(text).map(|m| &text[m.range()]);
+        let first = found.next();
+        (first.map_or(0, |_| 1 + found.count()), first)
+    }
+
     /// `text.replace(re, '')` с флагом `g`; `each` получает группы совпадения, начиная с первой.
     pub fn remove_all(&self, text: &str, mut each: impl FnMut(Vec<Option<String>>)) -> String {
         let mut out = String::with_capacity(text.len());
