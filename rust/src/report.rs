@@ -210,9 +210,13 @@ fn js_json_escape_into(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// JS `Number.toFixed(prec)` (положительные значения): Rust decimal rounding;
-/// расхождение с V8 только на точных бинарных тайях вроде 0.125.
+/// JS `Number.toFixed(prec)`: точная половина округляется от нуля (Rust округляет её к чётному).
 pub fn js_to_fixed(x: f64, prec: usize) -> String {
+    let exact = format!("{:.*}", prec + 25, x);
+    let tail = exact.rfind('.').and_then(|dot| exact.get(dot + 1 + prec..)).unwrap_or("");
+    let half = tail.strip_prefix('5').is_some_and(|rest| rest.bytes().all(|b| b == b'0'));
+    // Соседнее по модулю число уже больше половины.
+    let x = if half { f64::from_bits(x.to_bits() + 1) } else { x };
     format!("{:.*}", prec, x)
 }
 
@@ -1740,6 +1744,17 @@ pub fn build_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_fixed_rounds_exact_half_away_from_zero() {
+        // Ожидания — Number.prototype.toFixed в V8; 1.005 в двоичном виде чуть меньше половины.
+        let cases = [(0.125, 2, "0.13"), (0.375, 2, "0.38"), (2.5, 0, "3"), (0.03125, 4, "0.0313"), (-0.125, 2, "-0.13")];
+        for (x, prec, want) in cases {
+            assert_eq!(js_to_fixed(x, prec), want);
+        }
+        assert_eq!(js_to_fixed(1.005, 2), "1.00");
+        assert_eq!(js_to_fixed(0.0, 2), "0.00");
+    }
 
     fn f(fp: Option<&str>, file: &str, line: u64, title: &str) -> Value {
         let mut m = serde_json::Map::new();
