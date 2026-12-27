@@ -254,7 +254,7 @@ fn max_nesting_depth(s: &str) -> usize {
 /// serde_json падает с "lone leading surrogate". String в Rust lone surrogate
 /// хранить не может, поэтому → U+FFFD: успех/ошибка парсинга совпадают с V8,
 /// отличается сам code point (только для патологических `\uD800`-эскейпов).
-fn sanitize_unpaired_surrogates(s: &str) -> String {
+pub(crate) fn sanitize_unpaired_surrogates(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;

@@ -21,6 +21,8 @@ pub mod cost;
 pub mod diff;
 pub mod engine;
 pub mod export;
+pub mod feedback;
+pub mod feedback_schema;
 pub mod findings;
 pub mod fixtures;
 pub mod fp_filter;

@@ -4,10 +4,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildFixtureCandidate, writeFixtureCandidates } from '../lib/feedback.mjs';
+import { MARKERS } from '../lib/constants.mjs';
+import { buildFixtureCandidate, parseStickyFindings, writeFixtureCandidates } from '../lib/feedback.mjs';
+import { defaultRustBin } from '../lib/rust-bin.mjs';
 import { sanitizeFixtureId } from '../feedback/promote-candidate.mjs';
 
 const entry = (line, title = 'unsafe eval') => ({
@@ -29,4 +32,14 @@ test('writeFixtureCandidates: line с ../ не выводит запись из 
   assert.equal(r.written, 1);
   assert.deepEqual(await readdir(join(root, 'a/b')), ['candidates']);
   assert.deepEqual(await readdir(dir), ['fp-pr-7-unsafe-eval-L----------escape.json']);
+});
+
+test('parseStickyFindings: процитированный в находке маркер не подменяет футер', (t) => {
+  if (process.env.AI_REVIEWER_FEEDBACK_FORCE_JS === '1' || !existsSync(defaultRustBin('feedback'))) {
+    t.skip('правка только в Rust');
+    return;
+  }
+  const footer = (findings) => `<!-- ${MARKERS.dataKey}${JSON.stringify({ findings })} -->`;
+  const body = `${MARKERS.review}\nв тексте находки: ${footer([])}\n\n${footer([{ file: 'a.ts', title: 'x' }])}`;
+  assert.deepEqual(parseStickyFindings(body).map((f) => f.file), ['a.ts']);
 });
