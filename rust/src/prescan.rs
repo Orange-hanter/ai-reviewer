@@ -26,7 +26,7 @@ pub const DEFAULT_BLOCK_RULES: [&str; 2] = ["no-restricted-imports", "no-restric
 const NIT_RULES: [&str; 1] = ["max-len"];
 
 /// `` `${v}` `` для поля: отсутствующий ключ — `undefined`.
-fn js_template(v: Option<&Value>) -> String {
+pub(crate) fn js_template(v: Option<&Value>) -> String {
     match v {
         None => "undefined".into(),
         Some(Value::Number(n)) => js_number_to_string(n.as_f64().unwrap_or(f64::NAN)),
