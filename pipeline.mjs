@@ -14,7 +14,8 @@ import { resolveBlockers, raiseAccessFindings, createFindingsFormatter, filterFa
 import { buildRepoPathIndex, listRepoFiles } from './lib/absent-path.mjs';
 import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
-import { routeFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
+import { routeFindings, scoreFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
+import { annotateFindingAge, nextRunIndex } from './lib/history.mjs';
 import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, anyExportsUnderOtherName } from './lib/context-window.mjs';
 import { collectCallees } from './lib/callees.mjs';
 import {
@@ -829,6 +830,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         findings: Array.isArray(rawPriorFindings?.findings) ? rawPriorFindings.findings : [],
         runs: Array.isArray(rawPriorFindings?.runs) ? rawPriorFindings.runs : [],
         sha: typeof rawPriorFindings?.sha === 'string' ? rawPriorFindings.sha : '',
+        runIndex: rawPriorFindings?.runIndex,
       };
       // Находки прошлого прогона по путям, которые модели теперь не видят, в промпт не идут:
       // жюри без файла не может ни подтвердить, ни снять их — только повторить вслепую.
@@ -1316,6 +1318,12 @@ export function createReviewPipeline(cfg, deps = {}) {
       // Один расчёт отпечатков на прогон — до того, как набор разойдётся по футеру sticky,
       // Δ-блоку и артефакту экспорта: все трое обязаны показывать одну величину.
       attachFingerprints(allFindings, files);
+      // Возраст — сразу за отпечатками, по ним он и сопоставляется. Прошлый набор отфильтрованный:
+      // у находки, под которой код изменился, возраста нет (RFC 13).
+      annotateFindingAge(allFindings, priorFindings, { sha: headSha, priorSha: priorSticky.sha });
+      // Скор — тоже один на прогон: после вердиктов verifier'а и подмешивания перенесённых
+      // находок, до маршрута. Стадиям между гейтом и маршрутом (судья, RFC 13) он нужен у всех.
+      scoreFindings(allFindings, actionabilityCtx);
       const blockerClusters = gateResolution.clusters.filter((g) => g.some((f) => f.consensusBlock));
       // RFC 21, shadow: что blast-находки заблокировали бы — материал для замера перед дефолтом.
       const blastWouldBlock = allFindings.filter((f) => f.wouldBlockBlast);
@@ -1362,7 +1370,7 @@ export function createReviewPipeline(cfg, deps = {}) {
       });
       logFindingsStage(obs, 'after_gate', allFindings);
 
-      const { inline, outside } = findingsFmt.classify(allFindings, files, actionabilityCtx);
+      const { inline, outside } = findingsFmt.classify(allFindings, files, actionabilityCtx, { prescored: true });
       // Карточки → находки (аудит RFC 14, п. 1.5) и датчик «символ не определён» по телам —
       // пишется и при выключенных карточках: это база для сравнения.
       obs.logEvent('symbol_cards_outcome', symbolCards
@@ -1380,6 +1388,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         // Δ считаем против ПОЛНОГО набора прошлого прогона, а не против отфильтрованного
         // carry-over: «закрыто» — это то, что ушло из отчёта, включая снятое инвалидацией.
         priorFindings: priorSticky.findings, priorRuns: priorSticky.runs, priorSha: priorSticky.sha,
+        runIndex: nextRunIndex(priorSticky),
         costSnapshot: costTracker.snapshot(),
       });
       // Дисперсия набора находок — измеримая величина, а не впечатление от чтения sticky:

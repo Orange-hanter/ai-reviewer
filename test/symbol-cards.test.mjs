@@ -54,14 +54,17 @@ test('разбор текста автора PR не проваливается 
     'точка и пробелы': () => extractUsedIdentifiers([`.${' '.repeat(1990)}a b c`]),
     'пробелы по краям в обход предела длины': () => extractUsedIdentifiers([`${' '.repeat(n)}${'/*'.repeat(900)}${' '.repeat(n)}`]),
     'import и пробелы': () => packageImportedNames([`import a${' '.repeat(n)}x`]),
-    'многострочный import без from': () => packageImportedNames(['import {', ...Array(n).fill(' '.repeat(50))]),
+    // Строк меньше n: на 100 тысячах одна передача бинарю занимала 350 мс из 500, и занятая машина
+    // срывала порог без регресса. Квадратичный разбор и на 30 тысячах идёт секунды; полный размер
+    // без запуска процесса меряет тест в rust/src/symbol_cards.rs.
+    'многострочный import без from': () => packageImportedNames(['import {', ...Array(30_000).fill(' '.repeat(50))]),
     'объявление: пустые строки': () => declarationRegex('foo').test('\n'.repeat(n)),
     'объявление: длинные аргументы': () => declarationRegex('foo').test(`foo(${'a'.repeat(n)}`),
   };
   for (const [label, fn] of Object.entries(cases)) {
     const t0 = performance.now();
     fn();
-    // В замер входит запуск бинаря и передача ему текста (до 5 МБ) — порог с поправкой на раннер.
+    // В замер входит запуск бинаря и передача ему текста (до 1,5 МБ) — порог с поправкой на раннер.
     assert.ok(performance.now() - t0 < timingBudget(500), label);
   }
 });

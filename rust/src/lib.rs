@@ -29,6 +29,7 @@ pub mod fp_filter;
 pub mod fp_patterns;
 pub mod github;
 pub mod graphify;
+pub mod history;
 pub mod icons;
 pub mod js_regex;
 pub mod json_bin;
