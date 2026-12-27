@@ -127,6 +127,20 @@ test('loadReviewConfig: REVIEW_BLAST_VERIFY — дефолт 1 (BLV-008), 0 и s
   assert.equal(loadReviewConfig({ OLLAMA_API_KEY: 'x', REVIEW_BLAST_VERIFY: 'shadow' }).gate.blastVerify, 'shadow');
 });
 
+test('loadReviewConfig: судья гейта — выключен, пороги и модель наследуются, env читается', () => {
+  const judge = (env = {}) => loadReviewConfig({ OLLAMA_API_KEY: 'x', ...env }).judge;
+  assert.ok(Object.isFrozen(judge()));
+  assert.deepEqual(judge({ REVIEW_VERIFIER_MODEL: 'v', REVIEW_ACTIONABILITY_MIN: '6' }), {
+    mode: '0', model: 'v', temperature: 0, promoteMin: 6, minorQuorum: 5, maxFindings: 60,
+  });
+  assert.deepEqual(judge({
+    REVIEW_JUDGE: 'shadow', REVIEW_JUDGE_MODEL: 'j', REVIEW_JUDGE_TEMPERATURE: '0.3', REVIEW_JUDGE_PROMOTE_MIN: '7',
+    REVIEW_JUDGE_MINOR_QUORUM: '3', REVIEW_JUDGE_MAX_FINDINGS: '10',
+  }), { mode: 'shadow', model: 'j', temperature: 0.3, promoteMin: 7, minorQuorum: 3, maxFindings: 10 });
+  assert.equal(judge({ REVIEW_JUDGE: '1' }).mode, '1');
+  assert.equal(judge({ REVIEW_JUDGE: 'shdow' }).mode, '0', 'опечатка не включает судью');
+});
+
 test('loadReviewConfig: REVIEW_CONFIDENCE_MIN', () => {
   const cfg = loadReviewConfig({ REVIEW_CONFIDENCE_MIN: '0.65', OLLAMA_API_KEY: 'x' });
   assert.equal(cfg.gate.confidenceMin, 0.65);

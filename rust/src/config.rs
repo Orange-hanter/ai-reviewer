@@ -876,7 +876,7 @@ pub fn load_review_config_parts(env: &Map<String, Value>, profile: &Value) -> Va
         "verifier".into(),
         json!({
             "enabled": verifier_enabled,
-            "model": verifier_model,
+            "model": verifier_model.clone(),
             // Запасная модель verifier'а (RFC 20, § 7): сбой основной — тот же батч уходит ей,
             // а не в «verifier недоступен» (RFC 18 — degraded-блок при REVIEW_LLM_REQUIRED=1).
             // Пусто или совпадает с основной — запасной нет.
@@ -896,6 +896,20 @@ pub fn load_review_config_parts(env: &Map<String, Value>, profile: &Value) -> Va
             // Тела вызываемых функций и middleware маршрута (RFC 25): выключено до сравнения.
             "callees": env_flag(env, "REVIEW_VERIFIER_CALLEES", false),
             "calleesMaxChars": num_json(num_env(env, "REVIEW_VERIFIER_CALLEES_MAX_CHARS", 12_000.0)),
+        }),
+    );
+    // Судья гейта (RFC 13). Модель по умолчанию — verifier'а: она вне пула advisors и заведомо
+    // есть у провайдера потребителя.
+    let judge_model = or_env(env, "REVIEW_JUDGE_MODEL", "").trim().to_string();
+    out.insert(
+        "judge".into(),
+        json!({
+            "mode": env_mode(env, "REVIEW_JUDGE", "0"),
+            "model": if judge_model.is_empty() { verifier_model.clone() } else { judge_model },
+            "temperature": num_json(nn_nonnegative(env, "REVIEW_JUDGE_TEMPERATURE", 0.0)),
+            "promoteMin": num_json(num_env(env, "REVIEW_JUDGE_PROMOTE_MIN", actionability_min)),
+            "minorQuorum": num_json(num_env(env, "REVIEW_JUDGE_MINOR_QUORUM", 5.0)),
+            "maxFindings": num_json(num_env(env, "REVIEW_JUDGE_MAX_FINDINGS", 60.0)),
         }),
     );
     // REVIEW_PROFILE_TRUSTED=1: профиль взят из base-ветки, а не из checkout'а PR —
