@@ -37,6 +37,7 @@ pub mod js_regex;
 pub mod json_bin;
 pub mod json_repair;
 pub mod llm;
+pub mod lockfile_registry;
 pub mod metrics;
 pub mod prescan;
 pub mod prompt;
