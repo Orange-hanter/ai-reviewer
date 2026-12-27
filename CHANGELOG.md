@@ -24,6 +24,10 @@ last_updated: 2026-12-26
   работают на Rust (`feedback`); запросы к GitHub и файлы остались в JS, формат журнала прежний.
 - feat: косвенные признаки и наряды (`cues`, `brief`, RFC 15) и скоринг gold-кейсов (`benchmark`)
   работают на Rust; оценки и сводки прежние.
+- feat: каталог тулзов, рукопожатие и сборка ответов ревью-MCP (`review_run`, `review_findings`,
+  `review_prescan`, `fingerprint_check`, `review_artifact`) работают на Rust (`review_mcp`); слот
+  прогона, sidecar-файлы, git и stdio остались в JS. Ответы прежние, кроме
+  `runFingerprint`: он больше не меняется после чтения того же прогона с диска.
 - feat: проверка источников пакетов в lockfile (`lockfile-registry`) работает на Rust; правила,
   список реестров и тексты находок прежние.
 - fix: строка lockfile из десятков тысяч `\"` разбирается за линейное время: JS-копия тратит на
