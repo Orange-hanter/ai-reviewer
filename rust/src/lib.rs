@@ -48,6 +48,7 @@ pub mod review_mcp;
 pub mod router;
 pub mod specialists;
 pub mod sticky;
+pub mod structure;
 pub mod structure_assessments;
 pub mod structure_context;
 pub mod structure_drift;
