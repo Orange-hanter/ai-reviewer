@@ -29,6 +29,7 @@ pub mod findings;
 pub mod fixtures;
 pub mod fp_filter;
 pub mod fp_patterns;
+pub mod gate_judge;
 pub mod github;
 pub mod graphify;
 pub mod history;
