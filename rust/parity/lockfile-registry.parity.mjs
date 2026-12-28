@@ -5,7 +5,8 @@
  *
  * Входы псевдослучайные с фиксированным seed: строки lockfile из кусков с кавычками, слэшами,
  * схемами, хостами и управляющими символами — для источников важны как раз стыки.
- * Rust-owned, во входы не попадает: непарный суррогат (`"\ud800"` в Rust — U+FFFD).
+ * Rust-owned, во входы не попадает: непарный суррогат (`"\ud800"` в Rust — U+FFFD); git-адрес, путь
+ * которого начинается с цифры (`git@host:22/x`, JS его пропускает).
  *
  * Счётчики веток держат от совпадения двух пустых ответов: PARITY_HITS=1 их печатает.
  */
@@ -54,7 +55,7 @@ const HOSTS = ['registry.npmjs.org', 'REGISTRY.yarnpkg.com', 'evil.example', 'my
 const PATHS = ['', '/', '/a/-/a-1.0.0.tgz', '/x?y=1#z', '#https://evil.example/y', '\\x', '/я', '/a@1', '?a@b'];
 const SPECS = ['github:o/r', 'GITLAB:o/r', 'bitbucket:a/b', 'gist:1', 'git:x', 'git+x:y', 'exec:./b.js', 'patch:left-pad@npm%3A1', 'npm:1.2.3',
   'file:../a', 'file:../../a', 'link:/etc/x', 'link:~/x', 'portal:./x/../../..', 'file:', 'link:a%2e', 'file:.', 'file:a//b/../..', 'ssh:x', 'HTTPS:x',
-  'git@github.com:org/repo.git', 'git@github.com:22/x', 'git@github.com:', 'g_1.-@a.b:я', 'git@host:path', '^1.3.0', 'sha512-abc+/==', 'registry.npmjs.org/x'];
+  'git@github.com:org/repo.git', 'git@github.com:', 'g_1.-@a.b:я', 'git@host:path', '^1.3.0', 'sha512-abc+/==', 'registry.npmjs.org/x'];
 const NAMES = ['left-pad@', '@s/x@', '@s/x@npm:', 'a b@', 'имя@', 'resolved', '', '@', '@@', '/left-pad@'];
 const url = () => pick(SCHEMES) + pick(HOSTS) + pick(PATHS);
 const value = () => (rnd() < 0.4 ? pick(NAMES) : '') + (rnd() < 0.6 ? url() : pick(SPECS)) + (rnd() < 0.05 ? pick(['\u2028x', '\u0085', '\uFEFF', '\u007f', ' ']) : '');
