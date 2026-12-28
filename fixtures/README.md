@@ -12,7 +12,7 @@ Golden PR-кейсы для регрессии post-processing + gate **без L
 | `diff.patch` | unified diff (для `changedPaths` и FP-filter) |
 | `findings.json` | `{ "findings": [...] }` — mock-вывод «модели» |
 | `verifier.json` | опц. `{ "verdicts": [...] }` — mock Pass B (R3) |
-| `judge.json` | опц. ответ судьи гейта `{decision, reason, release, promote}` (RFC 13); `id` — номер находки после фильтра |
+| `judge.json` | опц. ответ судьи гейта `{decision, reason, release, promote}` (RFC 13); `id` — номер находки с нуля в списке после FP-фильтра, как в блоке `judge` артефакта |
 | `repo-files.txt` | опц. дерево репозитория, путь на строку — для FP-семейства 7 («файла нет» о файле вне PR) |
 | `findings[].advisorClaims` | опц. refutation R5 |
 | `findings[].prescan` | опц. eslint-prescan finding (R6) |
