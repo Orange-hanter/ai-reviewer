@@ -209,7 +209,7 @@ skill, rule). Находки в чате advisory; `previewWouldBlock` не бл
 | Что | Команда |
 |-----|---------|
 | Юнит + контракты | `npm test` |
-| Golden fixtures без LLM (16 кейсов) | `npm run eval` |
+| Golden fixtures без LLM | `npm run eval` |
 | Rust: `cargo build` + `cargo test` + паритет JS ↔ Rust | `npm run check:rust` (паритет отдельно — `npm run check:parity`) |
 | Всё выше, как в CI | `npm run check` |
 | Shadow-прогон с LLM на размеченных диффах | `OLLAMA_API_KEY=… npx pr-review-gold` |

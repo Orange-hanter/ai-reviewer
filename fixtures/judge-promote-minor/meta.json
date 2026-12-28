@@ -1,0 +1,14 @@
+{
+  "id": "judge-promote-minor",
+  "description": "RFC 13: доказуемый minor (две модели, скор не ниже порога) судья поднимает → блок; соседний недоказанный nit поднять не может",
+  "expected": {
+    "shouldBlock": true,
+    "blockerCount": 1,
+    "findingCount": 3,
+    "titles": [
+      "getUser отдаёт запись без проверки владельца"
+    ],
+    "judgeDecision": "block",
+    "railViolationCount": 1
+  }
+}

@@ -176,8 +176,8 @@ dry-run MoA, `wait: false` + поллинг по `jobId`, RFC 08–12) и `curso
 - Часть тестов выставляет env (`OLLAMA_MODELS`) **до** динамического `import('../index.mjs')` —
   сохраняй этот порядок.
 - **Eval fixture** = каталог `fixtures/<id>/` с `meta.json` (`expected`), `diff.patch`,
-  `findings.json`, опц. `verifier.json`. Тест `eval harness: все fixtures green` сверяет
-  число seed-кейсов (26) — при добавлении поправь счётчик. Каталогов в `fixtures/` больше:
+  `findings.json`, опц. `verifier.json` и `judge.json`. Тест `eval harness: все fixtures green` сверяет
+  число seed-кейсов (29) — при добавлении поправь счётчик. Каталогов в `fixtures/` больше:
   `fixtures/structure/` — контрактные образцы схем, не eval-кейсы (нет `meta.json` → пропускаются).
 - **Gold** (`gold/<id>/`) — диффы для прогона с LLM; падающий кейс — сигнал, не мусор.
 - Шаблоны workflow в `examples/ci/` покрыты контрактными тестами в `test/pr-review.eval.test.mjs`.
