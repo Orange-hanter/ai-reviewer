@@ -1,0 +1,13 @@
+{
+  "id": "judge-release-hard-refused",
+  "description": "RFC 13, рельс 1: блокер, подтверждённый verifier'ом, судья снять не может → блок остаётся",
+  "expected": {
+    "shouldBlock": true,
+    "blockerCount": 1,
+    "titles": [
+      "IDOR на подписке"
+    ],
+    "judgeDecision": "pass",
+    "railViolationCount": 1
+  }
+}

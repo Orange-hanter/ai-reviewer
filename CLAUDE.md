@@ -55,7 +55,8 @@ router (skip / light / full) → `parseDiff` + чанки → контекст (
 по умолчанию 40 строк, вокруг изменённых строк, короткий файл целиком — RFC 07; + blast-radius
 через Graphify) → prescan (eslint + ast-grep, детерминированно, до LLM) → engine (MoA:
 specialist-advisors → жюри-агрегатор с refutation) → verifier Pass B (отдельная модель) →
-FP-фильтр, кластеризация, гейт (`resolveBlockers`) → actionability (inline или свод) →
+FP-фильтр, кластеризация, гейт (`resolveBlockers`) → судья гейта (`REVIEW_JUDGE`, выключен) →
+actionability (inline или свод) →
 sticky + inline + Δ-блок в GitHub, JSON/SARIF-артефакт, JSONL observability.
 
 **Цена прогона — предмет проектирования, а не следствие** ([RFC 04](proposals/04-token-economy.md)).
@@ -108,7 +109,15 @@ majors (`source === BLAST_FINDING_SOURCE`) — soft: без verifier не бло
 обходе входа, поднятая с minor до major (`severityRaisedFrom`, `rust/src/access_floor.rs`, RFC 26);
 подъём идёт после refutation и до verifier'а.
 
-**Блокировка и маршрут разведены.** «Блокирует ли» — по severity (`REVIEW_BLOCK_ON`);
+**Судья гейта — третий, в коридоре** (RFC 13, `rust/src/gate_judge.rs`, стадия `runJudgeStage`; JS-копии
+нет). Модель предлагает, исполняет код: подтверждённый блокер (`verified`, блокирующее правило prescan)
+не снимается, недоказуемая находка не поднимается, сбой оставляет решение гейта. Решение живёт в
+`consensusBlock` (в `shadow` находки не меняются), и блокеры выводятся из него — не заводи второго источника. `judgePromoted` читают двое:
+маршрут (в строку мимо порога и `REVIEW_STRICT`) и рендер (причина в PR); auto-triage узнаёт поднятую
+находку по списку блокеров после судьи. Меняешь одно — проверь остальные.
+
+**Блокировка и маршрут разведены.** «Блокирует ли» — по severity (`REVIEW_BLOCK_ON`)
+и, если включён, решению судьи;
 «где показывать» — по сумме детерминированных сигналов в `lib/actionability.mjs`. Не
 возвращай маршрут по ярлыку severity. `actionabilityScore` пишется в саму находку: его
 читают рендер инлайна (объяснение «почему в строке») и auto-triage (поднятую нить бот не
@@ -129,7 +138,7 @@ majors (`source === BLAST_FINDING_SOURCE`) — soft: без verifier не бло
 `rust/` — порт части `lib/*.mjs` (diff, router, findings, engine, llm, prompt, specialists,
 verifier, report, github, export, actionability, metrics, config/profile, json, structure-*, FP-фильтр
 с absent-path, blast-findings, context-window, triage, cost, icons, prompt-layout, swarm, graphify,
-symbol-cards, prescan, astgrep, feedback, cues, brief, benchmark, review-mcp, lockfile-registry, sticky; только в Rust, без JS-копии, — history).
+symbol-cards, prescan, astgrep, feedback, cues, brief, benchmark, review-mcp, lockfile-registry, sticky; только в Rust, без JS-копии, — history, gate_judge).
 JS-модуль остаётся обёрткой с тем же API: зовёт бинарь (JSON на stdin), найденный
 `lib/rust-bin.mjs` (`AI_REVIEWER_RUST_BIN_DIR` → `rust/target/debug` → `release` → `rust/bin` из
 архива релиза), а без бинаря работает deprecated JS-копия. Новый путь к бинарю — только через `defaultRustBin`
@@ -176,8 +185,8 @@ dry-run MoA, `wait: false` + поллинг по `jobId`, RFC 08–12) и `curso
 - Часть тестов выставляет env (`OLLAMA_MODELS`) **до** динамического `import('../index.mjs')` —
   сохраняй этот порядок.
 - **Eval fixture** = каталог `fixtures/<id>/` с `meta.json` (`expected`), `diff.patch`,
-  `findings.json`, опц. `verifier.json`. Тест `eval harness: все fixtures green` сверяет
-  число seed-кейсов (26) — при добавлении поправь счётчик. Каталогов в `fixtures/` больше:
+  `findings.json`, опц. `verifier.json` и `judge.json`. Тест `eval harness: все fixtures green` сверяет
+  число seed-кейсов (29) — при добавлении поправь счётчик. Каталогов в `fixtures/` больше:
   `fixtures/structure/` — контрактные образцы схем, не eval-кейсы (нет `meta.json` → пропускаются).
 - **Gold** (`gold/<id>/`) — диффы для прогона с LLM; падающий кейс — сигнал, не мусор.
 - Шаблоны workflow в `examples/ci/` покрыты контрактными тестами в `test/pr-review.eval.test.mjs`.

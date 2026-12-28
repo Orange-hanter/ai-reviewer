@@ -572,9 +572,11 @@ async function runJudgeStage({ findings, clusters, blockers, runIndex, runs }, {
     const outcome = {
       mode: judge.mode, model, pr: pr?.number ?? null, sha: headSha, runIndex,
       decision, reason, deterministicWouldBlock: blockers.length > 0, judgeWouldBlock,
-      released, promoted, railViolations, blanketPass, truncated: dossier.truncated,
+      released, promoted, railViolations, blanketPass,
+      dossierSize: dossier.findings.length, truncated: dossier.truncated,
     };
     obs.logEvent('judge', outcome);
+    logFindingsStage(obs, 'after_judge', findings);
     if (shadow) return { blockers, judge: outcome };
     for (const f of findings) {
       if (f.judgeReleased) f.consensusBlock = false;
@@ -1473,12 +1475,16 @@ export function createReviewPipeline(cfg, deps = {}) {
       // Вердикт со sha — отдельным событием: `gate` не знает коммита, а без него нельзя отличить
       // «на разных диффах решения разные» (норма) от «на одном диффе решения разные» (гейт
       // недетерминирован, замер #533: блокер в 4 прогонах из 6 при неизменном диффе).
-      obs.logEvent('verdict', verdict);
+      // С судьёй причин для разных решений две, поэтому решение гейта до него — отдельным полем.
+      obs.logEvent('verdict', {
+        ...verdict,
+        ...(judge ? { judge: { mode: judge.mode, deterministicWouldBlock: judge.deterministicWouldBlock || degradedBlock, finalWouldBlock: wouldBlock } } : {}),
+      });
 
       await persistAndCapture(buildReviewJson({
-        pr, headSha, reviewMode, route, wouldBlock, verdict,
+        pr, headSha, runIndex, reviewMode, route, wouldBlock, verdict,
         counts, total, findings: allFindings, blockers, reviews,
-        verifierStats, refutationStats, prescanResult,
+        verifierStats, refutationStats, judge, prescanResult,
         blastMetrics, changedPaths,
       }));
 

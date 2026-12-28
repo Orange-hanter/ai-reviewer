@@ -399,7 +399,7 @@ test('export R9: fp/verifierStatus/actionabilityScore в артефакте, fp 
       env: { REVIEW_EXPORT: '1', REVIEW_EXPORT_DIR: exportDir, REVIEW_VERIFIER: '1' },
     });
     const payload = JSON.parse(await readFile(join(exportDir, 'orakul-ai-review.json'), 'utf8'));
-    assert.equal(payload.version, 4, 'версия артефакта поднята вместе с полями');
+    assert.equal(payload.version, 5, 'версия артефакта поднята вместе с полями');
 
     const blocker = payload.findings.find((f) => f.severity === 'critical');
     assert.ok(blocker.fp, 'отпечаток кода в артефакте');
@@ -1904,7 +1904,8 @@ async function runJudged(answer, { env = {}, ...opts } = {}) {
     });
     const records = (await readFile(join(dir, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
     const payload = JSON.parse(await readFile(join(dir, 'orakul-ai-review.json'), 'utf8'));
-    return { code, calls, dossiers, payload, event: (type) => records.find((r) => r.type === type) };
+    const stage = (name) => records.find((r) => r.type === 'findings_stage' && r.stage === name);
+    return { code, calls, dossiers, payload, stage, event: (type) => records.find((r) => r.type === type) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1931,6 +1932,17 @@ for (const dryRun of [false, true]) {
     if (!dryRun) assert.doesNotMatch(r.calls.upsertSticky[0], /Merge заблокирован/);
     const judge = r.event('judge');
     assert.deepEqual([judge.deterministicWouldBlock, judge.judgeWouldBlock, judge.decision], [true, false, 'pass']);
+    assert.deepEqual(r.event('verdict').judge, { mode: '1', deterministicWouldBlock: true, finalWouldBlock: false });
+    assert.equal(r.event('run_end').blockers, 0, 'tokens_per_blocker делится на итоговое число блокеров');
+    assert.equal(r.stage('after_judge').count, r.payload.findings.length);
+    assert.equal(r.payload.runIndex, 1);
+    const { released, ...exported } = r.payload.judge;
+    assert.deepEqual(exported, {
+      mode: '1', model: judge.model, decision: 'pass', reason: 'догадка', deterministicWouldBlock: true, judgeWouldBlock: false,
+      promoted: [], railViolations: [], blanketPass: false,
+    });
+    const released0 = r.payload.findings[released[0].id];
+    assert.deepEqual([released0.title, released0.judgeReleased, released0.judgeReason], ['мягкий', true, 'вкусовое']);
   });
 
   test(`судья: поднятый minor блокирует${dryRun ? ' (dry-run)' : ''}`, JUDGE_SKIP, async () => {
@@ -1951,6 +1963,9 @@ test('судья: shadow считает и пишет, но не применя�
   assert.equal(r.dossiers.length, 1);
   assert.deepEqual([off.code, r.code], [1, 1]);
   assert.deepEqual(r.payload.findings, off.payload.findings);
+  assert.equal(off.payload.judge, undefined);
+  assert.equal(off.event('verdict').judge, undefined);
+  assert.deepEqual(r.event('verdict').judge, { mode: 'shadow', deterministicWouldBlock: true, finalWouldBlock: true });
   assert.deepEqual(r.calls.postReview, off.calls.postReview);
   const judge = r.event('judge');
   assert.deepEqual([judge.mode, judge.deterministicWouldBlock, judge.judgeWouldBlock], ['shadow', true, false]);
@@ -2093,4 +2108,17 @@ test('судья: auto-triage не закрывает нить поднятой 
   };
   assert.deepEqual(await resolved('0'), ['t1'], 'обычный minor закрывается');
   assert.deepEqual(await resolved('1'), [], 'на этой нити стоит блок');
+});
+
+test('экспорт: возраст находки совпадает с футером sticky (RFC 13)', JUDGE_SKIP, async () => {
+  const first = await runJudged(releaseAll, { reviews: both(inDiff), env: { REVIEW_JUDGE: '0' } });
+  const footer = (r) => JSON.parse(MARKERS.dataRe.exec(r.calls.upsertSticky[0])[1].trim());
+  assert.equal(first.payload.findings[0].seen, undefined, 'первый прогон — без возраста, как в футере');
+  const second = await runJudged(releaseAll, {
+    reviews: both(inDiff), env: { REVIEW_JUDGE: '0' },
+    mutateDeps: (deps) => { deps.github.readPriorStickyData = async () => footer(first); },
+  });
+  assert.deepEqual(second.payload.findings.map((f) => f.seen), footer(second).findings.map((f) => f.seen));
+  assert.equal(second.payload.findings[0].seen, 2);
+  assert.equal(second.payload.runIndex, footer(second).runIndex);
 });

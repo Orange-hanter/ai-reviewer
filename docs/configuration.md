@@ -373,11 +373,11 @@ rename-only, бинарь), не выбрасываются никогда.
 | `REVIEW_PRICE_JSON` | — | Цены моделей `{"<model>":{"in":$/1M,"out":$/1M}}`; ключ `*` или `default` — для остальных моделей. Задан → в `efficiencyMetrics` события `run_end` появляется `cost_usd`; битый JSON ≡ не задано |
 | `REVIEW_REASONING_STICKY` | `1` | Секция reasoning в sticky |
 
-### Поля артефакта (`version: 4`)
+### Поля артефакта (`version: 5`)
 
 Артефакт `<toolName>.json` — машинный вывод прогона для внешнего потребителя
 (cod-doc ingest, оркестратор swarm); собирается в [`lib/export.mjs`](../lib/export.mjs),
-`EXPORT_VERSION = 4`. Необязательные поля (`router`, `verdict`, `llmFailed`, `fp`, `prescan`…) без значения
+`EXPORT_VERSION = 5`. Необязательные поля (`router`, `verdict`, `llmFailed`, `fp`, `prescan`…) без значения
 в JSON отсутствуют, а не пустые.
 
 Верхний уровень:
@@ -387,6 +387,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `version`, `generatedAt` | Версия формата; ISO-время записи |
 | `pr` | `{number, title, url}` (`title` ≤ 200 символов) |
 | `headSha` | Ревьюенный коммит; пусто при `--diff` без `--head-sha` |
+| `runIndex` | v5: номер прогона по PR, та же величина, что в футере sticky |
 | `reviewMode` | `moa` / `consensus` |
 | `router` | `{route, reason}` — маршрут роутера |
 | `wouldBlock` | Блокирует ли **этот** прогон |
@@ -397,6 +398,7 @@ rename-only, бинарь), не выбрасываются никогда.
 | `reasoning` | Выдержки рассуждений advisors |
 | `verifier`, `refutation` | Статистика Pass B и refutation; `verifier.bySource` — вердикты отдельно по `blast-radius` и `llm` (RFC 21), `verifier.realigned` и `verifier.misplaced` — вердикты, чей номер не сошёлся с названным местом кандидата: перенесены к нему и отброшены (BLV-015, только при сдвиге, только с Rust-бинарём `verifier`); `refutation.skippedBlast` — blast-находки, которые refutation пропустил |
 | `blast` | `{symbols_total, symbols_resolved, affected_nonempty, graph_status, skip_reason, affected_files, confidence, cross_community}` |
+| `judge` | v5: решение судьи гейта ([RFC 13](../proposals/13-gate-judge.md)) — `{mode, model, decision, reason, deterministicWouldBlock, judgeWouldBlock, released, promoted, railViolations, blanketPass}`; `id` в списках — номер находки в `findings[]` с нуля. При `mode: shadow` решение посчитано, но не применено. Поля нет, если судья выключен, не вызывался или не отработал |
 | `swarm` | Контракт для оркестратора — [swarm.md](swarm.md) |
 | `prescan` | `{findings, scanned, skipped, byTool, error}` |
 
@@ -412,6 +414,8 @@ rename-only, бинарь), не выбрасываются никогда.
 | `actionabilityPromoted` | Advisory, поднятая в строку по доказуемости (не блокер) |
 | `severityRaisedFrom` | v4: `minor` или `nit` — severity до подъёма до `major` ([RFC 26](../proposals/26-access-severity-floor.md)); остаётся, даже если verifier потом понизил находку. То же — событие `severity_raised` в JSONL observability, с правилом |
 | `wouldBlockBlast` | v3: blast-находка, которую гейт заблокировал бы, но `REVIEW_BLAST_VERIFY=shadow` (RFC 21); то же — событие `blast_would_block` в JSONL observability |
+| `seen`, `firstSeenSha` | v5: в скольких прогонах подряд находка стоит на том же коде и где появилась; со второго прогона, как в футере sticky |
+| `judgeReleased` / `judgePromoted`, `judgeReason` | v5: судья снял с находки блок или поднял её до блока, и почему; `consensusBlock` уже это учитывает |
 | `prescan`, `consensusBlock`, `refutationStatus`, `advisorClaims` | Откуда находка и что с ней сделали жюри и линтеры; элемент `advisorClaims` — `{role, status, reason}` (`reason` ≤ 200) |
 
 Версия артефакта растёт и на аддитивных изменениях, поэтому потребитель обязан сверять её

@@ -172,6 +172,10 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
     // и в отказах verifier'а преобладают, поэтому общая доля rejected для сравнения не годится.
     let mut callee_arms: [CalleeArm; 2] = Default::default();
 
+    // Судья гейта (RFC 13): сколько раз его решение разошлось с гейтом — материал для выбора
+    // дефолта REVIEW_JUDGE. В тени решение посчитано так же, но не применено.
+    let mut judge = serde_json::Map::new();
+
     let mut stability_events: f64 = 0.0;
     let mut stability_runs: f64 = 0.0;
     let mut stability_sum: f64 = 0.0;
@@ -329,6 +333,27 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
             }
             "verifier_skip" => bump(&mut verifier, "skipped", 1.0),
             "verifier_error" => bump(&mut verifier, "errors", 1.0),
+            "judge" => {
+                let is = |k: &str| r.get(k) == Some(&Value::Bool(true));
+                let len = |k: &str| r.get(k).and_then(Value::as_array).map_or(0, Vec::len) as f64;
+                bump(&mut judge, "runs", 1.0);
+                if r.get("mode").and_then(Value::as_str) == Some("shadow") {
+                    bump(&mut judge, "shadow", 1.0);
+                }
+                match (is("deterministicWouldBlock"), is("judgeWouldBlock")) {
+                    (true, false) => bump(&mut judge, "blockToPass", 1.0),
+                    (false, true) => bump(&mut judge, "passToBlock", 1.0),
+                    _ => {}
+                }
+                for k in ["released", "promoted", "railViolations"] {
+                    bump(&mut judge, k, len(k));
+                }
+                if is("blanketPass") {
+                    bump(&mut judge, "blanketPass", 1.0);
+                }
+            }
+            "judge_skip" => bump(&mut judge, "skipped", 1.0),
+            "judge_error" => bump(&mut judge, "errors", 1.0),
             "stability" => {
                 stability_events += 1.0;
                 stability_kept += num_or_zero(r.get("kept"));
@@ -457,8 +482,16 @@ pub fn aggregate_metrics(records: Option<&Value>) -> Result<Value> {
     if callee_arms.iter().any(|a| a.runs > 0) {
         out["verifierCallees"] = json!({ "off": callee_arms[0].to_json(), "on": callee_arms[1].to_json() });
     }
+    if !judge.is_empty() {
+        out["judge"] = JUDGE_KEYS.iter().map(|k| (k.to_string(), judge.get(*k).cloned().unwrap_or(json!(0)))).collect();
+    }
     Ok(out)
 }
+
+const JUDGE_KEYS: [&str; 10] = [
+    "runs", "shadow", "blockToPass", "passToBlock", "released", "promoted", "railViolations", "blanketPass", "skipped",
+    "errors",
+];
 
 /// Вердикты verifier'а по находкам моделей в прогонах с одним значением REVIEW_VERIFIER_CALLEES.
 #[derive(Default)]
@@ -657,6 +690,15 @@ pub fn format_metrics_report(agg: Option<&Value>, source: &str) -> Result<String
         }
     }
 
+    if let Some(judge) = get("judge").and_then(Value::as_object) {
+        let [runs, shadow, to_pass, to_block, released, promoted, rails, blanket, skipped, errors] =
+            JUDGE_KEYS.map(|k| js_num_clean(num(judge.get(k))));
+        lines.push(format!(
+            "Судья гейта: вердиктов {runs} (в тени {shadow}), блок → пропуск {to_pass}, пропуск → блок {to_block}, \
+             снято {released}, поднято {promoted}, отказов {rails}, снято без причин {blanket}, пропущено {skipped}, ошибок {errors}",
+        ));
+    }
+
     let stability = get("stability").and_then(Value::as_object).cloned().unwrap_or_default();
     let stability_events = num(stability.get("events"));
     if stability_events != 0.0 {
@@ -830,6 +872,23 @@ mod tests {
         // (не-булево не считается блокировкой и не даёт смены на первом прогоне sha2).
         assert_eq!(agg["verdict"], json!({ "events": 4, "blocked": 2, "flips": 2, "repeatedShas": 1 }));
         assert_eq!(agg["timeBudget"], json!({ "hits": 1, "skippedChunks": 7 }));
+    }
+
+    #[test]
+    fn judge_counts_flips_and_is_absent_without_events() {
+        let events = parse_jsonl(
+            r#"{"type":"judge","mode":"shadow","deterministicWouldBlock":true,"judgeWouldBlock":false,"released":[{"id":0}],"promoted":[],"railViolations":[],"blanketPass":true}
+{"type":"judge","mode":"1","deterministicWouldBlock":false,"judgeWouldBlock":true,"released":[],"promoted":[{"id":1},{"id":2}],"railViolations":[{"rail":"not_provable"}],"blanketPass":false}
+{"type":"judge","mode":"1","deterministicWouldBlock":true,"judgeWouldBlock":true}
+{"type":"judge_skip","reason":"no_choice"}
+{"type":"judge_error","error":"x"}"#,
+        );
+        let agg = aggregate_metrics(Some(&Value::Array(events))).unwrap();
+        assert_eq!(agg["judge"], json!({
+            "runs": 3, "shadow": 1, "blockToPass": 1, "passToBlock": 1, "released": 1, "promoted": 2,
+            "railViolations": 1, "blanketPass": 1, "skipped": 1, "errors": 1,
+        }));
+        assert!(aggregate_metrics(Some(&json!([{"type": "verifier_skip"}]))).unwrap().get("judge").is_none());
     }
 
     #[test]

@@ -110,7 +110,8 @@ prescan выключен (нет eslint, ast-grep ruleset под TypeScript), bl
 graphify. Провайдер — OpenRouter (секрет `OPENROUTER_API_KEY`), ростер — как у потребителя
 Orakul ([examples/consumers/orakul](../examples/consumers/orakul/README.md)), кроме verifier'а:
 `xiaomi/mimo-v2.6-pro` с запасным `openai/gpt-6-luna`. С 2026-11-02, после таймаутов агрегатора
-на Ollama Cloud. Без секрета job пропускает ревью с
+на Ollama Cloud. Судья гейта здесь в тени (`REVIEW_JUDGE: shadow`): копим прогоны для выбора
+дефолта (RFC 13). Без секрета job пропускает ревью с
 предупреждением. PR из форков
 и черновики не ревьюятся.
 
@@ -128,6 +129,21 @@ Orakul ([examples/consumers/orakul](../examples/consumers/orakul/README.md)), к
 Всё перечисленное fail-open: ревью деградирует или пропускается, merge не блокируется.
 `REVIEW_LLM_REQUIRED=1` действует, только когда ключ задан, но все модели прогона упали:
 тогда гейт fail-closed. Отсутствие ключа — конфигурация, а не аутедж, и блоком не считается.
+
+### Судья гейта (по умолчанию выключен)
+
+Без `REVIEW_JUDGE` вердикт считается как раньше. Судья ([RFC 13](../proposals/13-gate-judge.md),
+[переменные](configuration.md#судья-гейта)) — ещё один вызов модели на прогон; нужен Rust-бинарь
+`gate_judge` из релиза.
+
+1. `REVIEW_JUDGE: shadow` — merge решает прежний гейт, в sticky появляется строка с решением судьи и
+   пометкой «тень». С этого и начинайте: `npx pr-review-metrics` покажет, как часто судья расходится с
+   гейтом.
+2. `REVIEW_JUDGE: '1'` — решение исполняется, и exit code больше не равен «есть critical/major → 1»:
+   неподтверждённый блокер может быть снят, а доказуемый minor — заблокировать merge. Блокер,
+   подтверждённый verifier'ом или блокирующим правилом prescan, не снимается.
+
+Откат — `REVIEW_JUDGE: '0'`.
 
 ## 6. Локальный прогон
 

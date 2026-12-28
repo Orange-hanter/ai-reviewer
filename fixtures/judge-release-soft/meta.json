@@ -1,0 +1,14 @@
+{
+  "id": "judge-release-soft",
+  "description": "RFC 13: major без prescan и без вердикта verifier'а судья снимает → нет блока (конфигурация без strict-verifier: в strict такая находка блокером не станет)",
+  "gate": {
+    "consensusMin": 1
+  },
+  "expected": {
+    "shouldBlock": false,
+    "blockerCount": 0,
+    "findingCount": 1,
+    "judgeDecision": "pass",
+    "railViolationCount": 0
+  }
+}
