@@ -429,12 +429,17 @@ pub fn judge_note(f: &Value) -> Option<String> {
     Some(format!("⚖️ {note}{}", because(text(f, "judgeReason"))))
 }
 
-/// Причину пишет модель: разметка гасится, точка в конце одна.
+/// Причину пишет модель: разметка гасится, перенос строки не выводит текст из цитаты sticky,
+/// точка в конце одна.
 fn because(reason: &str) -> String {
-    match reason.trim().trim_end_matches('.') {
+    match one_line(reason).trim_end_matches('.') {
         "" => ".".to_string(),
-        reason => format!(" — {}.", escape_md_inline(reason)),
+        reason => format!(" — {reason}."),
     }
+}
+
+fn one_line(s: &str) -> String {
+    escape_md_inline(js_collapse_whitespace(s).trim())
 }
 
 fn rail_text(rail: &str) -> &str {
@@ -459,7 +464,7 @@ pub fn judge_section(judge: &Value) -> String {
     let shadow = if text(judge, "mode") == "shadow" { " Тень: решение не применено." } else { "" };
     let mut md = format!(
         "\n> ⚖️ Судья гейта ({}): {decision}{} Снято блокеров {}, поднято находок {}.{shadow}\n",
-        escape_md_inline(text(judge, "model")),
+        one_line(text(judge, "model")),
         because(text(judge, "reason")),
         count("released"),
         count("promoted"),
@@ -577,5 +582,15 @@ mod tests {
             judge_note(&json!({"judgeReleased": true, "judgeReason": "a <b>."})).unwrap(),
             "⚖️ Не блокирует merge: снято судьёй гейта — a \\<b\\>."
         );
+    }
+
+    #[test]
+    fn перенос_строки_в_причине_не_выводит_текст_из_цитаты() {
+        let evil = "ок\r\n\n## Подделка\n- пункт";
+        let md = judge_section(&json!({"mode": "1", "model": "m\n# x", "decision": "pass", "reason": evil}));
+        assert!(md.trim().lines().all(|l| l.starts_with("> ")), "{md}");
+        assert!(md.contains("ок ## Подделка - пункт."), "{md}");
+        let note = judge_note(&json!({"judgePromoted": true, "judgeReason": evil})).unwrap();
+        assert_eq!(note.lines().count(), 1, "{note}");
     }
 }
