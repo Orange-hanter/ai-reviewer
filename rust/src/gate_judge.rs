@@ -156,6 +156,7 @@ pub fn build_dossier(gate: &Gate, limits: Limits, max_findings: usize, run_index
         (!cluster_of.contains_key(i), std::cmp::Reverse(score(&gate.findings[*i]).unwrap_or(i64::MIN)))
     });
     order.truncate(max_findings.max(cluster_of.len()));
+    let quorum = minor_quorum_files(gate.findings, limits.minor_quorum);
 
     let findings: Vec<Value> = order
         .iter()
@@ -184,6 +185,8 @@ pub fn build_dossier(gate: &Gate, limits: Limits, max_findings: usize, run_index
             if let Some(b) = cluster {
                 out.insert("blockerId".into(), json!(b.blocker));
                 out.insert("isHard".into(), json!(b.hard));
+            } else if promotion_eligible(f, limits.promote_min, &quorum) {
+                out.insert("canPromote".into(), json!(true));
             }
             Value::Object(out)
         })
@@ -236,6 +239,7 @@ The user message holds one JSON object:
     and left it: that can mean a false alarm as well as a neglected defect.
   - isBlocker — belongs to a group of findings that blocks now; blockerId names the group; isHard —
     the group has independent confirmation.
+  - canPromote — evidence is strong enough for you to make this finding block.
 </input_fields>"#;
 
 const JUDGE_DECISION: &str = r#"<decision>
@@ -253,9 +257,9 @@ Style, naming, documentation and missing tests never justify promote.
 const JUDGE_LIMITS: &str = r#"<limits>
 Code checks your answer and discards whatever breaks these limits:
 - a group with isHard cannot be released, however many runs it has stood;
-- promote is accepted only for a finding with prescan, or with actionabilityScore of at least
-  <<PROMOTE_MIN>>, or in a file with at least <<MINOR_QUORUM>> minor or nit findings that carry one of
-  the signals <<CONFIRMING>>;
+- promote is accepted only for a finding with canPromote: it has prescan, or actionabilityScore of at
+  least <<PROMOTE_MIN>>, or sits in a file with at least <<MINOR_QUORUM>> minor or nit findings that
+  carry one of the signals <<CONFIRMING>>;
 - you can only name ids from the list. New findings are not accepted;
 - releasing one id of a blocking group releases the whole group.
 </limits>"#;

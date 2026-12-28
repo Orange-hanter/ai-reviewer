@@ -84,7 +84,7 @@ function mkDeps({ reviews, graphify = { buildBlastRadius: async () => [] }, veri
 
 async function runPipeline({
   diff, reviews, graphify, observabilityDir = '', env = {}, verifyFindings, prescanFindings, notifyTelegram,
-  mutateDeps,
+  mutateDeps, dryRun = false,
 }) {
   const tmp = join(tmpdir(), `pr-review-pipe-${process.pid}-${Math.random().toString(36).slice(2)}.patch`);
   await writeFile(tmp, diff);
@@ -93,7 +93,7 @@ async function runPipeline({
       ...ENV,
       ...(observabilityDir ? { REVIEW_OBSERVABILITY: '1', REVIEW_OBSERVABILITY_DIR: observabilityDir } : {}),
       ...env,
-    }, { dryRun: false, diffFile: tmp, repo: 'o/r', prNumber: 1 });
+    }, { dryRun, diffFile: tmp, repo: 'o/r', prNumber: 1 });
     const { deps, calls } = mkDeps({ reviews, graphify, verifyFindings, prescanFindings, notifyTelegram });
     mutateDeps?.(deps, calls);
     const code = await createReviewPipeline(cfg, deps).run();
@@ -1885,4 +1885,156 @@ test('pipeline: бинарь завис на отпечатках сразу п�
     diff: CODE_DIFF, reviews: [criticalReview], env: { REVIEW_LLM_REQUIRED: '0' },
   }), body);
   assert.equal(code, 1);
+});
+
+// --- Судья гейта (RFC 13) ------------------------------------------------------------------------
+
+/** Прогон с подменённым судьёй: `answer(dossier)` — ответ модели. Возвращает события и артефакт. */
+async function runJudged(answer, { env = {}, ...opts } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'pr-review-judge-'));
+  const dossiers = [];
+  try {
+    const { code, calls } = await runPipeline({
+      diff: TWO_FILE_DIFF, observabilityDir: dir, ...opts,
+      env: { REVIEW_JUDGE: '1', REVIEW_EXPORT: '1', REVIEW_EXPORT_DIR: dir, REVIEW_EXPORT_DRY_RUN: '1', ...env },
+      mutateDeps: (deps, c) => {
+        deps.engine.judgeGate = async (dossier) => { dossiers.push(dossier); return answer(dossier); };
+        opts.mutateDeps?.(deps, c);
+      },
+    });
+    const records = (await readFile(join(dir, 'pr-review-runs.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    const payload = JSON.parse(await readFile(join(dir, 'orakul-ai-review.json'), 'utf8'));
+    return { code, calls, dossiers, payload, event: (type) => records.find((r) => r.type === type) };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const JUDGE_SKIP = { skip: existsSync(defaultRustBin('gate_judge')) ? false : 'нет бинаря gate_judge — сначала cargo build' };
+const idOf = (dossier, title) => dossier.findings.find((f) => f.title === title).id;
+const releaseAll = (d) => ({ decision: 'pass', reason: 'догадка', release: d.verdict.blockers.map((id) => ({ id, why: 'вкусовое' })) });
+const soft = { file: 'foo.ts', line: 3, severity: 'critical', title: 'мягкий', body: 'b', confidence: 0.9 };
+const small = { file: 'bar.ts', line: 3, severity: 'minor', title: 'мелкий', body: 'b', confidence: 0.9 };
+/** Обе модели нашли одно и то же: у находки есть сигнал consensus, и скор доходит до порога подъёма. */
+const both = (...findings) => ['m1', 'm2'].map((model) => ({
+  model, summary: 's', verdict: 'comment', findings: findings.map((f) => ({ ...f, model })),
+}));
+
+for (const dryRun of [false, true]) {
+  test(`судья: снятый мягкий блокер не блокирует — exit, sticky, verdict и артефакт согласны${dryRun ? ' (dry-run)' : ''}`, JUDGE_SKIP, async () => {
+    const r = await runJudged(releaseAll, { reviews: both(soft), dryRun });
+    assert.equal(r.code, 0);
+    assert.equal(r.event('gate').wouldBlock, false);
+    assert.equal(r.event('verdict').blocked, false);
+    assert.equal(r.payload.wouldBlock, false);
+    assert.deepEqual(r.payload.findings.map((f) => f.consensusBlock), r.payload.findings.map(() => false));
+    if (!dryRun) assert.doesNotMatch(r.calls.upsertSticky[0], /Merge заблокирован/);
+    const judge = r.event('judge');
+    assert.deepEqual([judge.deterministicWouldBlock, judge.judgeWouldBlock, judge.decision], [true, false, 'pass']);
+  });
+
+  test(`судья: поднятый minor блокирует${dryRun ? ' (dry-run)' : ''}`, JUDGE_SKIP, async () => {
+    const promote = (d) => ({ decision: 'block', reason: 'потеря данных', promote: [{ id: idOf(d, 'мелкий'), why: 'w' }] });
+    const r = await runJudged(promote, { reviews: both(small), dryRun });
+    assert.equal(r.code, 1);
+    assert.equal(r.event('verdict').blocked, true);
+    assert.equal(r.payload.wouldBlock, true);
+    assert.ok(r.payload.findings.some((f) => f.title === 'мелкий' && f.consensusBlock));
+    if (!dryRun) assert.match(r.calls.upsertSticky[0], /Merge заблокирован/);
+  });
+}
+
+test('судья: shadow считает и пишет, но не применяет', JUDGE_SKIP, async () => {
+  const off = await runJudged(releaseAll, { reviews: both(soft), env: { REVIEW_JUDGE: '0' } });
+  const r = await runJudged(releaseAll, { reviews: both(soft), env: { REVIEW_JUDGE: 'shadow' } });
+  assert.equal(off.dossiers.length, 0, 'выключенный судья не вызывается');
+  assert.equal(r.dossiers.length, 1);
+  assert.deepEqual([off.code, r.code], [1, 1]);
+  assert.deepEqual(r.payload.findings, off.payload.findings);
+  assert.deepEqual(r.calls.postReview, off.calls.postReview);
+  const judge = r.event('judge');
+  assert.deepEqual([judge.mode, judge.deterministicWouldBlock, judge.judgeWouldBlock], ['shadow', true, false]);
+});
+
+for (const [label, answer] of [
+  ['ошибка модели', () => { throw new Error('LLM 503'); }],
+  ['неразобранный ответ', () => ({ verdict: 'pass' })],
+]) {
+  test(`судья: ${label} — исход детерминированный в обе стороны`, JUDGE_SKIP, async () => {
+    const blocked = await runJudged(answer, { reviews: both(soft) });
+    const passed = await runJudged(answer, { reviews: both(small) });
+    assert.deepEqual([blocked.code, passed.code], [1, 0]);
+    for (const r of [blocked, passed]) {
+      assert.equal(r.dossiers.length, 1);
+      assert.ok(r.event('judge_error'));
+      assert.equal(r.event('judge'), undefined);
+    }
+  });
+}
+
+test('судья: подтверждённый verifier\'ом блокер не снимается', JUDGE_SKIP, async () => {
+  const r = await runJudged(releaseAll, {
+    reviews: both(soft, small), env: { REVIEW_VERIFIER: '1' },
+    verifyFindings: async (candidates) => candidates.map((c, i) => ({ candidateIndex: i, decision: 'verified', reason: 'r' })),
+  });
+  assert.equal(r.code, 1);
+  assert.equal(r.event('judge').railViolations[0].rail, 'hard_blocker');
+});
+
+test('судья: нечего ни снять, ни поднять — модель не вызывается', JUDGE_SKIP, async () => {
+  const r = await runJudged(releaseAll, { reviews: both() });
+  assert.equal(r.code, 0);
+  assert.equal(r.dossiers.length, 0);
+  assert.equal(r.event('judge_skip').reason, 'no_choice');
+});
+
+for (const required of ['1', '0']) {
+  test(`судья: LLM недоступен (REVIEW_LLM_REQUIRED=${required}) — судья не вызывается, блок остаётся`, JUDGE_SKIP, async () => {
+    const r = await runJudged(releaseAll, {
+      reviews: ['m1', 'm2'].map((model) => ({ model, error: 'LLM 500' })),
+      // Вторую находку судья мог бы поднять: без гварда вызов бы состоялся.
+      prescanFindings: [{ ...soft, prescanBlock: true }, small].map((f) => ({ ...f, model: 'eslint', prescan: true })),
+      env: { REVIEW_LLM_REQUIRED: required },
+    });
+    assert.equal(r.code, 1);
+    assert.equal(r.dossiers.length, 0);
+    assert.equal(r.event('judge'), undefined);
+  });
+}
+
+test('судья: снятие блокеров не снимает degraded-блок за неотревьюенную часть PR', JUDGE_SKIP, async () => {
+  const r = await runJudged(releaseAll, { reviews: both(soft).map((x) => ({ ...x, failedChunks: [0] })) });
+  assert.equal(r.event('judge').judgeWouldBlock, false);
+  assert.equal(r.code, 1);
+});
+
+test('судья: пометки не едут в состояние инкрементального прогона', JUDGE_SKIP, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pr-review-judge-incr-'));
+  const stateFile = join(dir, 'state.json');
+  try {
+    const r = await runJudged(releaseAll, {
+      reviews: both(soft), env: { REVIEW_INCREMENTAL: '1', REVIEW_INCREMENTAL_STATE: stateFile },
+    });
+    assert.equal(r.code, 0);
+    const { findings } = JSON.parse(await readFile(stateFile, 'utf8'));
+    assert.ok(findings.length);
+    for (const f of findings) assert.ok(!('judgeReleased' in f) && !('judgeReason' in f));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('судья: повторный прогон без изменений кода снова идёт к судье — поднятая находка блокирует', JUDGE_SKIP, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pr-review-judge-rerun-'));
+  const env = { REVIEW_INCREMENTAL: '1', REVIEW_INCREMENTAL_STATE: join(dir, 'state.json') };
+  const promote = (d) => ({ decision: 'block', reason: 'r', promote: [{ id: idOf(d, 'мелкий'), why: 'w' }] });
+  try {
+    const first = await runJudged(promote, { reviews: both(small), env });
+    const second = await runJudged(promote, { reviews: both(small), env });
+    assert.equal(second.calls.engineRuns, 0, 'ревью целиком из переноса');
+    assert.equal(second.dossiers.length, 1);
+    assert.deepEqual([first.code, second.code], [1, 1]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

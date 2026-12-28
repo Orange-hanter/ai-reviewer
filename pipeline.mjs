@@ -16,6 +16,7 @@ import { BLAST_FINDING_SOURCE, MARKERS } from './lib/constants.mjs';
 import { selectVerifierCandidates, applyVerifierVerdicts } from './lib/verifier.mjs';
 import { routeFindings, scoreFindings, findingLocationKey, ACTIONABILITY_SIGNALS } from './lib/actionability.mjs';
 import { annotateFindingAge, nextRunIndex } from './lib/history.mjs';
+import { applyJudgeVerdict, buildJudgeDossier, judgeHasChoice } from './lib/gate-judge.mjs';
 import { buildVerifierFileContents, windowChunkFileContents, findCallLines, symbolMention, anyExportsUnderOtherName } from './lib/context-window.mjs';
 import { collectCallees } from './lib/callees.mjs';
 import {
@@ -518,6 +519,70 @@ async function notifyTelegram(cfg, log, { pr, counts, total, htmlUrl, reason }) 
     });
     if (!res.ok) log('telegram ping failed (не критично):', res.status, await res.text().catch(() => ''));
   } catch (e) { log('telegram ping failed (не критично):', e.message); }
+}
+
+/**
+ * Судья гейта (RFC 13): один вызов модели поверх готового набора. Любой сбой оставляет
+ * детерминированный исход — инфраструктура не меняет решение гейта ни в одну сторону.
+ *
+ * При `REVIEW_JUDGE=1` решение записывается в `consensusBlock` находок, и блокеры выводятся из него
+ * по правилу resolveBlockers: отчёт, экспорт и exit code читают одно и то же. В `shadow` пишется
+ * только событие `judge`.
+ * @returns {Promise<object[]>} блокеры после судьи
+ */
+async function runJudgeStage({ findings, clusters, blockers, runIndex, runs }, {
+  engine, judge, gate, deadline, llmFailed, pr, headSha,
+}, log, obs) {
+  if (!judge || judge.mode === '0') return blockers;
+  const shadow = judge.mode === 'shadow';
+  const skip = (reason) => {
+    obs.logEvent('judge_skip', { reason, mode: judge.mode });
+    return blockers;
+  };
+  if (llmFailed) return skip('llm_failed');
+  // Вызов один и вход мал — verifier'у на батч оставляем вдвое больше.
+  if (deadline && deadline - Date.now() < 60_000) {
+    log('судья гейта пропущен: тайм-бюджет');
+    return skip('time_budget');
+  }
+  try {
+    const { promoteMin, minorQuorum, maxFindings, model } = judge;
+    const dossier = buildJudgeDossier({
+      findings, blockers, clusters, gate, runIndex, runs, promoteMin, minorQuorum, maxFindings,
+    });
+    if (!dossier) {
+      log('судья гейта пропущен: нет бинаря gate_judge');
+      return skip('no_binary');
+    }
+    // Ни снять, ни поднять нечего — ответ модели ничего бы не изменил.
+    if (!judgeHasChoice(dossier)) return skip('no_choice');
+    const verdict = await engine.judgeGate(dossier);
+    const applied = applyJudgeVerdict({
+      verdict, findings, blockers, clusters, opts: { blockOn: gate.blockOn, promoteMin, minorQuorum, shadow },
+    });
+    if (!applied?.decision) {
+      log('судья гейта: ответ не разобран — исход детерминированный');
+      obs.logEvent('judge_error', { mode: judge.mode, error: 'no valid decision' });
+      return blockers;
+    }
+    const { decision, reason, released, promoted, railViolations, blanketPass, judgeWouldBlock } = applied;
+    log(`судья гейта${shadow ? ' (тень, не применено)' : ''}: ${decision} — ${reason} · снято ${released.length}, поднято ${promoted.length}, отказано рельсами ${railViolations.length}`);
+    obs.logEvent('judge', {
+      mode: judge.mode, model, pr: pr?.number ?? null, sha: headSha, runIndex,
+      decision, reason, deterministicWouldBlock: blockers.length > 0, judgeWouldBlock,
+      released, promoted, railViolations, blanketPass, truncated: dossier.truncated,
+    });
+    if (shadow) return blockers;
+    for (const f of findings) {
+      if (f.judgeReleased) f.consensusBlock = false;
+      else if (f.judgePromoted) f.consensusBlock = true;
+    }
+    return clusters.map((g) => g.find((f) => f.consensusBlock)).filter(Boolean);
+  } catch (e) {
+    log('судья гейта не отработал — исход детерминированный:', e.message);
+    obs.logEvent('judge_error', { mode: judge.mode, error: String(e.message || e).slice(0, 200) });
+    return blockers;
+  }
 }
 
 /**
@@ -1324,6 +1389,13 @@ export function createReviewPipeline(cfg, deps = {}) {
       // Скор — тоже один на прогон: после вердиктов verifier'а и подмешивания перенесённых
       // находок, до маршрута. Стадиям между гейтом и маршрутом (судья, RFC 13) он нужен у всех.
       scoreFindings(allFindings, actionabilityCtx);
+      const runIndex = nextRunIndex(priorSticky);
+      // Все находки перенесены, ревьюить нечего (RFC 05) — это не сбой LLM: без судьи поднятая им
+      // находка перестала бы блокировать от перезапуска на том же коде.
+      const blockers = await runJudgeStage({
+        findings: allFindings, clusters: gateResolution.clusters, blockers: gateResolution.blockers, runIndex, runs: priorSticky.runs,
+      }, { engine, judge: cfg.judge, gate, deadline, llmFailed: !ok.length && !nothingToReview, pr, headSha }, log, obs);
+      knownBlockers = blockers.length;
       const blockerClusters = gateResolution.clusters.filter((g) => g.some((f) => f.consensusBlock));
       // RFC 21, shadow: что blast-находки заблокировали бы — материал для замера перед дефолтом.
       const blastWouldBlock = allFindings.filter((f) => f.wouldBlockBlast);
@@ -1336,7 +1408,6 @@ export function createReviewPipeline(cfg, deps = {}) {
           });
         }
       }
-      const blockers = gateResolution.blockers;
       const fpRemoved = gateResolution.fpRemoved;
       const refutationStats = gateResolution.refutationStats;
       const verifierStats = gateResolution.verifierStats;
@@ -1388,7 +1459,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         // Δ считаем против ПОЛНОГО набора прошлого прогона, а не против отфильтрованного
         // carry-over: «закрыто» — это то, что ушло из отчёта, включая снятое инвалидацией.
         priorFindings: priorSticky.findings, priorRuns: priorSticky.runs, priorSha: priorSticky.sha,
-        runIndex: nextRunIndex(priorSticky),
+        runIndex,
         costSnapshot: costTracker.snapshot(),
       });
       // Дисперсия набора находок — измеримая величина, а не впечатление от чтения sticky:
@@ -1427,7 +1498,9 @@ export function createReviewPipeline(cfg, deps = {}) {
           ...recheckPaths,
         ]);
         const carryable = allFindings.filter((f) => !f.prescan && f.source !== BLAST_FINDING_SOURCE
-          && !unverifiedPaths.has(f.file));
+          && !unverifiedPaths.has(f.file))
+          // Пометки судьи — решение этого прогона по этому набору, в следующий они не едут.
+          .map(({ judgeReleased, judgePromoted, judgeReason, ...f }) => f);
         if (unverifiedPaths.size) log(`инкрементальность: ${unverifiedPaths.size} файл(ов) с непроверенными verifier'ом находками или с вердиктом по коду других файлов — в следующем прогоне ревьюятся заново`);
         await writeIncrementalState(cfg.incremental.stateFile, {
           pr: pr.number,
