@@ -2023,3 +2023,18 @@ test('судья: пометки не едут в состояние инкре�
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('судья: повторный прогон без изменений кода снова идёт к судье — поднятая находка блокирует', JUDGE_SKIP, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pr-review-judge-rerun-'));
+  const env = { REVIEW_INCREMENTAL: '1', REVIEW_INCREMENTAL_STATE: join(dir, 'state.json') };
+  const promote = (d) => ({ decision: 'block', reason: 'r', promote: [{ id: idOf(d, 'мелкий'), why: 'w' }] });
+  try {
+    const first = await runJudged(promote, { reviews: both(small), env });
+    const second = await runJudged(promote, { reviews: both(small), env });
+    assert.equal(second.calls.engineRuns, 0, 'ревью целиком из переноса');
+    assert.equal(second.dossiers.length, 1);
+    assert.deepEqual([first.code, second.code], [1, 1]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -531,7 +531,7 @@ async function notifyTelegram(cfg, log, { pr, counts, total, htmlUrl, reason }) 
  * @returns {Promise<object[]>} блокеры после судьи
  */
 async function runJudgeStage({ findings, clusters, blockers, runIndex, runs }, {
-  engine, judge, gate, deadline, llmOk, pr, headSha,
+  engine, judge, gate, deadline, llmFailed, pr, headSha,
 }, log, obs) {
   if (!judge || judge.mode === '0') return blockers;
   const shadow = judge.mode === 'shadow';
@@ -539,7 +539,7 @@ async function runJudgeStage({ findings, clusters, blockers, runIndex, runs }, {
     obs.logEvent('judge_skip', { reason, mode: judge.mode });
     return blockers;
   };
-  if (!llmOk) return skip('llm_failed');
+  if (llmFailed) return skip('llm_failed');
   // Вызов один и вход мал — verifier'у на батч оставляем вдвое больше.
   if (deadline && deadline - Date.now() < 60_000) {
     log('судья гейта пропущен: тайм-бюджет');
@@ -1390,9 +1390,11 @@ export function createReviewPipeline(cfg, deps = {}) {
       // находок, до маршрута. Стадиям между гейтом и маршрутом (судья, RFC 13) он нужен у всех.
       scoreFindings(allFindings, actionabilityCtx);
       const runIndex = nextRunIndex(priorSticky);
+      // Все находки перенесены, ревьюить нечего (RFC 05) — это не сбой LLM: без судьи поднятая им
+      // находка перестала бы блокировать от перезапуска на том же коде.
       const blockers = await runJudgeStage({
         findings: allFindings, clusters: gateResolution.clusters, blockers: gateResolution.blockers, runIndex, runs: priorSticky.runs,
-      }, { engine, judge: cfg.judge, gate, deadline, llmOk: ok.length > 0, pr, headSha }, log, obs);
+      }, { engine, judge: cfg.judge, gate, deadline, llmFailed: !ok.length && !nothingToReview, pr, headSha }, log, obs);
       knownBlockers = blockers.length;
       const blockerClusters = gateResolution.clusters.filter((g) => g.some((f) => f.consensusBlock));
       // RFC 21, shadow: что blast-находки заблокировали бы — материал для замера перед дефолтом.
