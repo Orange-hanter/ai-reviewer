@@ -459,6 +459,7 @@ pub fn judge_section(judge: &Value) -> String {
     let decision = match (text(judge, "decision"), flag(judge, "judgeWouldBlock")) {
         ("pass", true) => "пропустить, но блокеры остались",
         ("pass", false) => "пропустить",
+        (_, false) => "блокировать, но блокеров нет",
         _ => "блокировать",
     };
     let shadow = if text(judge, "mode") == "shadow" { " Тень: решение не применено." } else { "" };
@@ -567,6 +568,8 @@ mod tests {
         assert_eq!(judge(json!({})), "\n> ⚖️ Судья гейта (m): пропустить — Шум. Снято блокеров 1, поднято находок 0.\n");
         assert!(judge(json!({"mode": "shadow"})).contains("Тень: решение не применено."));
         assert!(judge(json!({"judgeWouldBlock": true})).contains("пропустить, но блокеры остались"));
+        assert!(judge(json!({"decision": "block"})).contains("блокировать, но блокеров нет"));
+        assert!(judge(json!({"decision": "block", "judgeWouldBlock": true})).contains(": блокировать —"));
         assert!(judge(json!({"blanketPass": true})).contains("> Блокеры сняты на прогоне 5 все разом"));
         let rails = json!([{"rail": "hard_blocker"}, {"rail": "not_provable"}, {"rail": "hard_blocker"}]);
         assert!(judge(json!({"railViolations": rails}))
