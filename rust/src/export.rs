@@ -28,7 +28,7 @@ use crate::report::{extract_reasoning_entries, js_slice_utf16, utf16_len};
 use crate::structure_evidence::sha256_str;
 
 /// v3 (RFC 21): wouldBlockBlast у находки — аддитивно. v4 (RFC 26): severityRaisedFrom — тоже.
-pub const EXPORT_VERSION: i64 = 4;
+pub const EXPORT_VERSION: i64 = 5;
 pub const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 pub const TOOL_VERSION: &str = "1.0";
 
@@ -185,6 +185,14 @@ pub fn slim_finding(f: &Value) -> Value {
         _ => {}
     }
     insert_if_defined(&mut m, "actionabilityPromoted", truthy_or_undef(obj.get("actionabilityPromoted")));
+    // Как в футере sticky: возраст пишется со второго прогона (RFC 13).
+    if obj.get("seenCount").and_then(Value::as_u64).is_some_and(|n| n > 1) {
+        m.insert("seen".into(), obj["seenCount"].clone());
+        insert_if_defined(&mut m, "firstSeenSha", truthy_or_undef(obj.get("firstSeenSha")));
+    }
+    for key in ["judgeReleased", "judgePromoted", "judgeReason"] {
+        insert_if_defined(&mut m, key, truthy_or_undef(obj.get(key)));
+    }
     Value::Object(m)
 }
 
@@ -474,6 +482,7 @@ pub fn build_review_json(input: Option<&Value>, generated_at: &str) -> Result<Va
     out.insert("generatedAt".into(), Value::String(generated_at.to_string()));
     out.insert("pr".into(), Value::Object(pr));
     out.insert("headSha".into(), Value::String(js_slice_utf16(&head_sha, 40)));
+    insert_if_defined(&mut out, "runIndex", truthy_or_undef(get("runIndex")));
     out.insert("reviewMode".into(), Value::String(review_mode.clone()));
     if let Some(route) = get("route").filter(|v| js_truthy(v)) {
         let mut r = serde_json::Map::new();
@@ -512,6 +521,13 @@ pub fn build_review_json(input: Option<&Value>, generated_at: &str) -> Result<Va
     );
     insert_if_defined(&mut out, "verifier", get("verifierStats").cloned());
     insert_if_defined(&mut out, "refutation", get("refutationStats").cloned());
+    if let Some(judge) = get("judge").and_then(Value::as_object) {
+        let keep = [
+            "mode", "model", "decision", "reason", "deterministicWouldBlock", "judgeWouldBlock", "released", "promoted",
+            "railViolations", "blanketPass",
+        ];
+        out.insert("judge".into(), keep.iter().filter_map(|k| Some((k.to_string(), judge.get(*k)?.clone()))).collect());
+    }
     insert_if_defined(&mut out, "blast", blast);
     out.insert("swarm".into(), swarm);
     if let Some(prescan) = get("prescanResult").filter(|v| js_truthy(v)) {
@@ -800,7 +816,7 @@ mod tests {
             "findings": [{"file": "a.ts", "line": 1, "severity": "major", "title": "t", "body": "b"}],
         });
         let out = build_review_json(Some(&input), "2026-09-04T00:00:00.000Z").unwrap();
-        assert_eq!(out["version"], json!(4));
+        assert_eq!(out["version"], json!(EXPORT_VERSION));
         assert_eq!(out["generatedAt"], json!("2026-09-04T00:00:00.000Z"));
         assert_eq!(out["reviewMode"], json!("consensus"));
         assert_eq!(out["total"], json!(1));
