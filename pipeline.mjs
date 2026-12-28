@@ -527,17 +527,19 @@ async function notifyTelegram(cfg, log, { pr, counts, total, htmlUrl, reason }) 
  *
  * При `REVIEW_JUDGE=1` решение записывается в `consensusBlock` находок, и блокеры выводятся из него
  * по правилу resolveBlockers: отчёт, экспорт и exit code читают одно и то же. В `shadow` пишется
- * только событие `judge`.
- * @returns {Promise<object[]>} блокеры после судьи
+ * только событие `judge` и строка в sticky.
+ * @returns {Promise<{blockers: object[], judge: object|null}>} блокеры после судьи и его решение для
+ *   отчёта; null — не вызывался или не отработал
  */
 async function runJudgeStage({ findings, clusters, blockers, runIndex, runs }, {
   engine, judge, gate, deadline, llmFailed, pr, headSha,
 }, log, obs) {
-  if (!judge || judge.mode === '0') return blockers;
+  const unchanged = { blockers, judge: null };
+  if (!judge || judge.mode === '0') return unchanged;
   const shadow = judge.mode === 'shadow';
   const skip = (reason) => {
     obs.logEvent('judge_skip', { reason, mode: judge.mode });
-    return blockers;
+    return unchanged;
   };
   if (llmFailed) return skip('llm_failed');
   // Вызов один и вход мал — verifier'у на батч оставляем вдвое больше.
@@ -563,25 +565,26 @@ async function runJudgeStage({ findings, clusters, blockers, runIndex, runs }, {
     if (!applied?.decision) {
       log('судья гейта: ответ не разобран — исход детерминированный');
       obs.logEvent('judge_error', { mode: judge.mode, error: 'no valid decision' });
-      return blockers;
+      return unchanged;
     }
     const { decision, reason, released, promoted, railViolations, blanketPass, judgeWouldBlock } = applied;
     log(`судья гейта${shadow ? ' (тень, не применено)' : ''}: ${decision} — ${reason} · снято ${released.length}, поднято ${promoted.length}, отказано рельсами ${railViolations.length}`);
-    obs.logEvent('judge', {
+    const outcome = {
       mode: judge.mode, model, pr: pr?.number ?? null, sha: headSha, runIndex,
       decision, reason, deterministicWouldBlock: blockers.length > 0, judgeWouldBlock,
       released, promoted, railViolations, blanketPass, truncated: dossier.truncated,
-    });
-    if (shadow) return blockers;
+    };
+    obs.logEvent('judge', outcome);
+    if (shadow) return { blockers, judge: outcome };
     for (const f of findings) {
       if (f.judgeReleased) f.consensusBlock = false;
       else if (f.judgePromoted) f.consensusBlock = true;
     }
-    return clusters.map((g) => g.find((f) => f.consensusBlock)).filter(Boolean);
+    return { blockers: clusters.map((g) => g.find((f) => f.consensusBlock)).filter(Boolean), judge: outcome };
   } catch (e) {
     log('судья гейта не отработал — исход детерминированный:', e.message);
     obs.logEvent('judge_error', { mode: judge.mode, error: String(e.message || e).slice(0, 200) });
-    return blockers;
+    return unchanged;
   }
 }
 
@@ -1392,7 +1395,7 @@ export function createReviewPipeline(cfg, deps = {}) {
       const runIndex = nextRunIndex(priorSticky);
       // Все находки перенесены, ревьюить нечего (RFC 05) — это не сбой LLM: без судьи поднятая им
       // находка перестала бы блокировать от перезапуска на том же коде.
-      const blockers = await runJudgeStage({
+      const { blockers, judge } = await runJudgeStage({
         findings: allFindings, clusters: gateResolution.clusters, blockers: gateResolution.blockers, runIndex, runs: priorSticky.runs,
       }, { engine, judge: cfg.judge, gate, deadline, llmFailed: !ok.length && !nothingToReview, pr, headSha }, log, obs);
       knownBlockers = blockers.length;
@@ -1455,7 +1458,7 @@ export function createReviewPipeline(cfg, deps = {}) {
       });
       const { md, counts, total, delta, verdict } = buildSummary(cfg, {
         reviews, ok, allFindings, outside, blastBlocks, blastMetrics, files, pr, headSha, note, blockerClusters,
-        verifierStats, refutationStats, prescanResult, fpRemoved, verifierUnavailable, coverageGap,
+        verifierStats, refutationStats, prescanResult, fpRemoved, verifierUnavailable, coverageGap, judge,
         // Δ считаем против ПОЛНОГО набора прошлого прогона, а не против отфильтрованного
         // carry-over: «закрыто» — это то, что ушло из отчёта, включая снятое инвалидацией.
         priorFindings: priorSticky.findings, priorRuns: priorSticky.runs, priorSha: priorSticky.sha,

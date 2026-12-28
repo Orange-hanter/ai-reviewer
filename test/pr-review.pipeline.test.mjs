@@ -1979,6 +1979,7 @@ test('судья: подтверждённый verifier\'ом блокер не 
   });
   assert.equal(r.code, 1);
   assert.equal(r.event('judge').railViolations[0].rail, 'hard_blocker');
+  assert.match(r.calls.upsertSticky[0], /Гейт отказал судье: снять подтверждённый блокер ×1\./);
 });
 
 test('судья: нечего ни снять, ни поднять — модель не вызывается', JUDGE_SKIP, async () => {
@@ -2037,4 +2038,59 @@ test('судья: повторный прогон без изменений ко
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+const inDiff = { ...small, line: 2 };
+const promoteSmall = (d) => ({ decision: 'block', reason: 'накопилось', promote: [{ id: idOf(d, 'мелкий'), why: 'потеря <b>данных</b>' }] });
+
+test('судья: поднятая находка уходит в строку даже при REVIEW_STRICT, с причиной', JUDGE_SKIP, async () => {
+  const env = { REVIEW_STRICT: '1', REVIEW_REQUIRE_QUOTE: '0' };
+  const off = await runJudged(promoteSmall, { reviews: both(inDiff), env: { ...env, REVIEW_JUDGE: '0' } });
+  assert.deepEqual([off.code, off.calls.postReview[0]?.inline.length ?? 0], [0, 0], 'без судьи — в своде');
+  const r = await runJudged(promoteSmall, { reviews: both(inDiff), env });
+  assert.equal(r.code, 1);
+  const [comment] = r.calls.postReview[0].inline;
+  assert.deepEqual([comment.path, comment.line], ['bar.ts', 2]);
+  assert.match(comment.body, /Блокирует merge: поднято судьёй гейта — потеря \\<b\\>данных/);
+  assert.doesNotMatch(comment.body, /Не блокирует merge/);
+  assert.match(r.calls.upsertSticky[0], /поднято судьёй гейта: 1/);
+});
+
+test('судья: поднятая находка вне диффа — первой в своде и с пометкой', JUDGE_SKIP, async () => {
+  const others = Array.from({ length: 11 }, (_, i) => ({ ...soft, file: `x${i}.ts`, line: 90, severity: 'minor', title: `другая ${i}` }));
+  const r = await runJudged(promoteSmall, { reviews: both(...others, { ...small, line: 90, severity: 'nit' }) });
+  const list = r.calls.upsertSticky[0].split('### Замечания вне строк диффа\n')[1];
+  assert.match(list.split('\n')[0], /мелкий.*Блокирует merge: поднято судьёй гейта/);
+});
+
+test('судья: в sticky — решение, причина у снятой находки и отсутствие строки без судьи', JUDGE_SKIP, async () => {
+  const sticky = async (mode) => (await runJudged(releaseAll, { reviews: both(soft), env: { REVIEW_JUDGE: mode } })).calls;
+  const on = await sticky('1');
+  assert.match(on.upsertSticky[0], /Блокеры сняты судьёй гейта: 1/);
+  assert.match(on.upsertSticky[0], /> ⚖️ Судья гейта \([^)]+\): пропустить — догадка\. Снято блокеров 1, поднято находок 0\.\n/);
+  assert.match(on.postReview[0].inline[0].body, /Не блокирует merge: снято судьёй гейта — вкусовое/);
+  const shadow = await sticky('shadow');
+  assert.match(shadow.upsertSticky[0], /Тень: решение не применено/);
+  assert.match(shadow.upsertSticky[0], /Merge заблокирован/);
+  assert.doesNotMatch((await sticky('0')).upsertSticky[0], /Судья гейта/);
+});
+
+test('судья: auto-triage не закрывает нить поднятой находки', JUDGE_SKIP, async () => {
+  const resolved = async (mode) => {
+    const ids = [];
+    await runJudged(promoteSmall, {
+      reviews: both(inDiff), env: { REVIEW_STRICT: '1', REVIEW_JUDGE: mode, REVIEW_AUTO_TRIAGE: '1' },
+      mutateDeps: (deps) => {
+        deps.github.listUnresolvedReviewThreads = async () => [{
+          id: 't1', path: 'bar.ts', line: 2,
+          comments: [{ body: `${MARKERS.inline}\n🟡 **minor: мелкий**\n\nb`, author: 'github-actions[bot]', user: { login: 'github-actions[bot]', type: 'Bot' } }],
+        }];
+        deps.github.resolveReviewThread = async (id) => { ids.push(id); };
+        deps.github.replyToReviewThread = async () => {};
+      },
+    });
+    return ids;
+  };
+  assert.deepEqual(await resolved('0'), ['t1'], 'обычный minor закрывается');
+  assert.deepEqual(await resolved('1'), [], 'на этой нити стоит блок');
 });

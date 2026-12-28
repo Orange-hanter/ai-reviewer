@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 use crate::actionability::SIGNALS;
 use crate::findings::{js_collapse_whitespace, js_truthy};
 use crate::prompt::{fence_escape, prompt_extra, UNTRUSTED_INPUT};
+use crate::report::escape_md_inline;
 
 const TITLE_MAX: usize = 200;
 const BODY_MAX: usize = 240;
@@ -416,6 +417,85 @@ pub fn apply_verdict(gate: &Gate, limits: Limits, verdict: &Value, shadow: bool)
     })
 }
 
+/// Пометка судьи у находки — для строки PR и свода; None — судья её не менял.
+pub fn judge_note(f: &Value) -> Option<String> {
+    let note = if flag(f, "judgePromoted") {
+        "Блокирует merge: поднято судьёй гейта"
+    } else if flag(f, "judgeReleased") {
+        "Не блокирует merge: снято судьёй гейта"
+    } else {
+        return None;
+    };
+    Some(format!("⚖️ {note}{}", because(text(f, "judgeReason"))))
+}
+
+/// Причину пишет модель: разметка гасится, перенос строки не выводит текст из цитаты sticky,
+/// точка в конце одна.
+fn because(reason: &str) -> String {
+    match one_line(reason).trim_end_matches('.') {
+        "" => ".".to_string(),
+        reason => format!(" — {reason}."),
+    }
+}
+
+fn one_line(s: &str) -> String {
+    escape_md_inline(js_collapse_whitespace(s).trim())
+}
+
+fn rail_text(rail: &str) -> &str {
+    match rail {
+        "hard_blocker" => "снять подтверждённый блокер",
+        "not_provable" => "поднять недоказанную находку",
+        "contradicts_decision" => "поднять находку и при этом пропустить merge",
+        "contradicts_promote" => "снять и поднять одно и то же",
+        "no_grounds" => "блокировать без единого блокера",
+        other => other,
+    }
+}
+
+/// Строка судьи для sticky. `judge` — событие `judge` прогона (pipeline.mjs, runJudgeStage).
+pub fn judge_section(judge: &Value) -> String {
+    let count = |key: &str| judge.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    let decision = match (text(judge, "decision"), flag(judge, "judgeWouldBlock")) {
+        ("pass", true) => "пропустить, но блокеры остались",
+        ("pass", false) => "пропустить",
+        (_, false) => "блокировать, но блокеров нет",
+        _ => "блокировать",
+    };
+    // В тени — условно: рядом sticky показывает блокеры, которые судья «снял бы», но не снял.
+    let shadow = text(judge, "mode") == "shadow";
+    let (released, promoted, note) = if shadow {
+        ("Снял бы блокеров", "поднял бы находок", " Тень: решение не применено.")
+    } else {
+        ("Снято блокеров", "поднято находок", "")
+    };
+    let mut md = format!(
+        "\n> ⚖️ Судья гейта ({}): {decision}{} {released} {}, {promoted} {}.{note}\n",
+        one_line(text(judge, "model")),
+        because(text(judge, "reason")),
+        count("released"),
+        count("promoted"),
+    );
+    if flag(judge, "blanketPass") {
+        let run = judge.get("runIndex").and_then(Value::as_u64).map(|n| format!(" на прогоне {n}")).unwrap_or_default();
+        let how = if shadow { "Снял бы блокеры" } else { "Блокеры сняты" };
+        md.push_str(&format!("> {how}{run} все разом, без причины по каждому.\n"));
+    }
+    let mut rails: Vec<(&str, usize)> = Vec::new();
+    for v in judge.get("railViolations").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+        let rail = text(v, "rail");
+        match rails.iter_mut().find(|(r, _)| *r == rail) {
+            Some((_, n)) => *n += 1,
+            None => rails.push((rail, 1)),
+        }
+    }
+    if !rails.is_empty() {
+        let list = rails.iter().map(|(r, n)| format!("{} ×{n}", rail_text(r))).collect::<Vec<_>>().join(", ");
+        md.push_str(&format!("> Гейт отказал судье: {list}.\n"));
+    }
+    md
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +562,47 @@ mod tests {
         assert_eq!(prose("Скобка } лишняя", "}", 50), "Скобка } лишняя");
         assert_eq!(prose("абвгд", "", 3), "абв…");
         assert_eq!(prose("```\nкод", "", 50), "");
+    }
+
+    #[test]
+    fn строка_судьи_отказы_по_рельсам_и_тень() {
+        let judge = |extra: Value| {
+            let mut j = json!({"mode": "1", "model": "m", "decision": "pass", "reason": "Шум.", "judgeWouldBlock": false,
+                "released": [{"id": 0, "why": "w"}], "promoted": [], "railViolations": [], "blanketPass": false, "runIndex": 5});
+            j.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            judge_section(&j)
+        };
+        assert_eq!(judge(json!({})), "\n> ⚖️ Судья гейта (m): пропустить — Шум. Снято блокеров 1, поднято находок 0.\n");
+        let shadow = judge(json!({"mode": "shadow", "blanketPass": true}));
+        assert!(shadow.contains("Снял бы блокеров 1, поднял бы находок 0. Тень: решение не применено."), "{shadow}");
+        assert!(shadow.contains("> Снял бы блокеры на прогоне 5 все разом"), "{shadow}");
+        assert!(judge(json!({"judgeWouldBlock": true})).contains("пропустить, но блокеры остались"));
+        assert!(judge(json!({"decision": "block"})).contains("блокировать, но блокеров нет"));
+        assert!(judge(json!({"decision": "block", "judgeWouldBlock": true})).contains(": блокировать —"));
+        assert!(judge(json!({"blanketPass": true})).contains("> Блокеры сняты на прогоне 5 все разом"));
+        let rails = json!([{"rail": "hard_blocker"}, {"rail": "not_provable"}, {"rail": "hard_blocker"}]);
+        assert!(judge(json!({"railViolations": rails}))
+            .contains("> Гейт отказал судье: снять подтверждённый блокер ×2, поднять недоказанную находку ×1."));
+        assert!(judge(json!({"reason": "--> </details> *x*"})).contains("--\\> \\</details\\> \\*x\\*."));
+    }
+
+    #[test]
+    fn пометка_судьи_у_находки() {
+        assert_eq!(judge_note(&json!({"judgeReason": "x"})), None);
+        assert_eq!(judge_note(&json!({"judgePromoted": true})).unwrap(), "⚖️ Блокирует merge: поднято судьёй гейта.");
+        assert_eq!(
+            judge_note(&json!({"judgeReleased": true, "judgeReason": "a <b>."})).unwrap(),
+            "⚖️ Не блокирует merge: снято судьёй гейта — a \\<b\\>."
+        );
+    }
+
+    #[test]
+    fn перенос_строки_в_причине_не_выводит_текст_из_цитаты() {
+        let evil = "ок\r\n\n## Подделка\n- пункт";
+        let md = judge_section(&json!({"mode": "1", "model": "m\n# x", "decision": "pass", "reason": evil}));
+        assert!(md.trim().lines().all(|l| l.starts_with("> ")), "{md}");
+        assert!(md.contains("ок ## Подделка - пункт."), "{md}");
+        let note = judge_note(&json!({"judgePromoted": true, "judgeReason": evil})).unwrap();
+        assert_eq!(note.lines().count(), 1, "{note}");
     }
 }
