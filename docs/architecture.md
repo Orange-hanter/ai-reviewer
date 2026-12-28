@@ -78,7 +78,7 @@ flowchart TB
 | `lib/actionability.mjs` | Маршрут находки по доказуемости, а не по ярлыку severity |
 | `lib/report.mjs` | Sticky, Δ-блок, машинный футер, свод advisory |
 | `lib/history.mjs` | Номер прогона и возраст находки между прогонами; расчёт — `rust/src/history.rs`, JS-копии нет (RFC 13) |
-| `lib/gate-judge.mjs` | Судья гейта: досье без кода и применение вердикта модели в коридоре; расчёт — `rust/src/gate_judge.rs`, JS-копии нет. К пайплайну не подключён ([RFC 13](../proposals/13-gate-judge.md)) |
+| `lib/gate-judge.mjs` | Судья гейта: досье без кода, вызов модели и применение её вердикта в коридоре; расчёт и промпт — `rust/src/gate_judge.rs`, JS-копии нет. К пайплайну не подключён ([RFC 13](../proposals/13-gate-judge.md)) |
 | `lib/triage.mjs` | Авто-ответ и resolve на своих тредах с известным FP |
 | `lib/github.mjs` | GitHub API: sticky, inline-треды, реакции |
 | `lib/feedback.mjs`, `feedback/*` | Сбор 👍/👎 → JSONL → паттерны и fixtures |

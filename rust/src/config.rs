@@ -612,6 +612,7 @@ pub fn normalize_profile_facts(raw: &Value, base_dir: &str, source: &str) -> Val
             "specialistExtra": prompt_str(raw.get("prompts").and_then(|p| p.get("specialistExtra"))),
             "aggregatorExtra": prompt_str(raw.get("prompts").and_then(|p| p.get("aggregatorExtra"))),
             "verifierExtra": prompt_str(raw.get("prompts").and_then(|p| p.get("verifierExtra"))),
+            "judgeExtra": prompt_str(raw.get("prompts").and_then(|p| p.get("judgeExtra"))),
         },
         "markers": create_markers(Some(&marker_namespace)),
         "layout": {

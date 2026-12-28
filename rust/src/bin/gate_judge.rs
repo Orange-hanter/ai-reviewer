@@ -1,17 +1,18 @@
 //! Мост lib/gate-judge.mjs → `ai_reviewer::gate_judge`.
 //!
-//! Общие аргументы: findings, blockers — индексы, clusters — массивы индексов, blockOn, promoteMin,
+//! Общие аргументы первых двух операций: findings, blockers — индексы, clusters — массивы индексов, blockOn, promoteMin,
 //! minorQuorum.
 //!
 //! Операции:
 //!   buildDossier {…, maxFindings, runIndex, runs} → досье
 //!   applyVerdict {…, verdict, shadow}             → исход; marks — [{index, set}] для находок
+//!   buildMessages {dossier, judgeExtra}           → сообщения модели
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{Map, Value};
 
-use ai_reviewer::gate_judge::{apply_verdict, build_dossier, Gate, Limits};
-use ai_reviewer::json_bin::{array, serve, strings};
+use ai_reviewer::gate_judge::{apply_verdict, build_dossier, judge_messages, Gate, Limits};
+use ai_reviewer::json_bin::{array, serve, strings, text};
 
 fn int(obj: &Map<String, Value>, name: &str) -> Result<i64> {
     // Порог из env бывает дробным; сравнивается с целым, поэтому округление вверх его не меняет.
@@ -31,6 +32,10 @@ fn indexes(list: &[Value], len: usize) -> Result<Vec<usize>> {
 
 fn main() {
     serve(|op, obj| {
+        if op == "buildMessages" {
+            let dossier = obj.get("dossier").filter(|d| d.is_object()).context("аргумент 'dossier' должен быть объектом")?;
+            return Ok(Value::Array(judge_messages(dossier, text(obj, "judgeExtra"))));
+        }
         let findings = array(obj, "findings")?;
         let blockers = indexes(array(obj, "blockers")?, findings.len())?;
         let clusters = array(obj, "clusters")?
