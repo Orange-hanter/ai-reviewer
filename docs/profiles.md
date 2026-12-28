@@ -88,7 +88,7 @@ TS/JS в корне репозитория, блок правил проекта
 | `repositoryUri` | `tool.driver.informationUri` в SARIF | из `GITHUB_REPOSITORY` |
 | `repoRules` / `repoRulesFile` | Блок «правила проекта» в системном промпте: слои, канонические примитивы, чем проверяется поведение. Самое сильное средство против FP-лекций «у вас неправильная архитектура» | пусто; иначе **`AGENTS.md`** в корне (или рядом с профилем), если файл есть |
 | `strict` | Строгий гейт (`true`): блок и inline блокер-severity — только при prescan или `verifierStatus: verified`, advisory в строку не поднимаются; по умолчанию включает и `REVIEW_REQUIRE_QUOTE`. Складывается с `REVIEW_STRICT` через «или»: env `0` профильный `true` не выключает | `false` |
-| `prompts.advisorExtra` / `specialistExtra` / `aggregatorExtra` / `verifierExtra` / `judgeExtra` | Свободный текст, дописывается в соответствующий системный промпт (кастомизация без форка движка). `judgeExtra` — судье гейта ([RFC 13](../proposals/13-gate-judge.md)): к прогону он ещё не подключён | пусто |
+| `prompts.advisorExtra` / `specialistExtra` / `aggregatorExtra` / `verifierExtra` / `judgeExtra` | Свободный текст, дописывается в соответствующий системный промпт (кастомизация без форка движка). `judgeExtra` — судье гейта ([RFC 13](../proposals/13-gate-judge.md)) | пусто |
 | `layout.appDir` | Каталог, из которого запускается eslint/ast-grep (там `node_modules`) | корень |
 | `layout.layerDirs` | Каталоги, которым можно вернуть префикс `appDir`, если путь из diff пришёл без него | — |
 | `layout.lintable` | Какие файлы вообще отдаются в prescan | любой TS/JS |
