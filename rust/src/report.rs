@@ -34,6 +34,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::gate_judge::{judge_note, judge_section};
 use crate::findings::{
     finding_fingerprint, js_collapse_whitespace, js_number_or_zero, js_to_number, js_to_string, js_trim,
     js_truthy, LineText,
@@ -693,7 +694,7 @@ fn verdict_mark(blocked: Option<&Value>) -> &'static str {
 }
 
 /// escapeMdInline: заголовок/модель находки — инлайн-текст, разметка экранируется.
-fn escape_md_inline(raw: &str) -> String {
+pub(crate) fn escape_md_inline(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     for c in raw.chars() {
         if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|') {
@@ -1270,10 +1271,23 @@ pub fn build_summary(
         )
     };
 
+    let judge = input.get("judge").filter(|v| v.is_object());
+    // Сколько блокеров снял и находок поднял судья; тень ничего не меняла.
+    let judged = |key: &str| {
+        judge
+            .filter(|j| j.get("mode").and_then(Value::as_str) != Some("shadow"))
+            .and_then(|j| j.get(key)?.as_array())
+            .map_or(0, Vec::len)
+    };
+
     let mut md = format!("{review_marker}\n## 🤖 Авто код-ревью — {verdict_ru}\n\n");
     if blocking > 0 {
+        let by_judge = match judged("promoted") {
+            0 => String::new(),
+            n => format!("; поднято судьёй гейта: {n}"),
+        };
         md.push_str(&format!(
-            "> ⛔ **Merge заблокирован:** {} замечани{}. Правило блокировки: {rule_note}. Исправьте (или ослабьте `REVIEW_BLOCK_ON`/`REVIEW_BLOCK_SINGLE`/`REVIEW_CONSENSUS`).\n\n",
+            "> ⛔ **Merge заблокирован:** {} замечани{}. Правило блокировки: {rule_note}{by_judge}. Исправьте (или ослабьте `REVIEW_BLOCK_ON`/`REVIEW_BLOCK_SINGLE`/`REVIEW_CONSENSUS`).\n\n",
             blocking,
             if blocking == 1 { "е" } else { "й" },
         ));
@@ -1281,7 +1295,9 @@ pub fn build_summary(
         let has_block_tier = all_findings.iter().any(|f| {
             f.get("severity").and_then(Value::as_str).map(|s| cfg.gate_block_on.iter().any(|b| b == s)).unwrap_or(false)
         });
-        if has_block_tier && cfg.review_mode != "moa" {
+        if judged("released") > 0 {
+            md.push_str(&format!("> ⚖️ Блокеры сняты судьёй гейта: {}. Причины — у находок и в строке судьи ниже.\n\n", judged("released")));
+        } else if has_block_tier && cfg.review_mode != "moa" {
             md.push_str(&format!(
                 "> ✅ Блокеров нет: {} есть лишь у одной модели — показаны как замечания (для блока нужен консенсус ≥{}); {} не найдено.\n\n",
                 if !consensus_tier.is_empty() { consensus_tier.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("/") } else { cfg.gate_block_on.join("/") },
@@ -1443,6 +1459,9 @@ pub fn build_summary(
             ));
         }
     }
+    if let Some(judge) = judge {
+        md.push_str(&judge_section(judge));
+    }
     let refutation_stats = input.get("refutationStats").filter(|v| v.is_object());
     if let Some(rs) = refutation_stats {
         if cfg.specialists_enabled && (js_truthy(rs.get("dropped").unwrap_or(&Value::Null)) || js_truthy(rs.get("downgraded").unwrap_or(&Value::Null))) {
@@ -1489,7 +1508,10 @@ pub fn build_summary(
         };
         // Стабильная сортировка по rank (как Array.prototype.sort в JS).
         let mut sorted: Vec<&Value> = outside.iter().collect();
-        sorted.sort_by_key(|f| rank(f.get("severity").and_then(Value::as_str)));
+        // Поднятая судьёй блокирует merge: её severity не должна прятать её под спойлер.
+        let judge_promoted = |f: &Value| js_truthy(f.get("judgePromoted").unwrap_or(&Value::Null));
+        sorted.sort_by_key(|f| (!judge_promoted(f), rank(f.get("severity").and_then(Value::as_str))));
+        let judged = |f: &Value| judge_note(f).map(|note| format!(" <sub>{note}</sub>")).unwrap_or_default();
         let (shown, tail) = sorted.split_at(OUTSIDE_MAX.min(sorted.len()));
         md.push_str("\n### Замечания вне строк диффа\n");
         for f in shown {
@@ -1510,10 +1532,11 @@ pub fn build_summary(
                 String::new()
             };
             md.push_str(&format!(
-                "- {} **{}**¹{dup}{loc} — {}\n",
+                "- {} **{}**¹{dup}{loc} — {}{}\n",
                 sev_label(f.get("severity").and_then(Value::as_str).unwrap_or("")),
                 escape_md_inline(&str_coalesce(f.get("title"), "замечание")),
                 escape_md_block(&str_coalesce(f.get("body"), "")),
+                judged(f),
             ));
         }
         if !tail.is_empty() {
@@ -1536,7 +1559,7 @@ pub fn build_summary(
                     } else {
                         String::new()
                     };
-                    format!("- {} **{}**{dup}{loc}", sev_label(f.get("severity").and_then(Value::as_str).unwrap_or("")), escape_md_inline(&str_coalesce(f.get("title"), "замечание")))
+                    format!("- {} **{}**{dup}{loc}{}", sev_label(f.get("severity").and_then(Value::as_str).unwrap_or("")), escape_md_inline(&str_coalesce(f.get("title"), "замечание")), judged(f))
                 })
                 .collect::<Vec<_>>()
                 .join("\n");

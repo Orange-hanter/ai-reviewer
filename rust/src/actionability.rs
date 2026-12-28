@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::findings::{js_number_or_zero, js_to_number, js_to_string, js_truthy};
+use crate::gate_judge::judge_note;
 
 /// Маркер детерминированных blast-radius находок (BLAST_FINDING_SOURCE в lib/constants.mjs).
 pub const BLAST_FINDING_SOURCE: &str = "blast-radius";
@@ -339,6 +340,10 @@ fn severity_of(f: &Value) -> Option<&str> {
     f.get("severity").and_then(Value::as_str)
 }
 
+fn judge_promoted(f: &Value) -> bool {
+    js_truthy(f.get("judgePromoted").unwrap_or(&Value::Null))
+}
+
 fn known_severity(f: &Value) -> bool {
     matches!(
         severity_of(f),
@@ -386,6 +391,7 @@ pub fn route_findings(
         .filter(|s| {
             let f = &findings[s.index];
             s.inlineable
+                && !judge_promoted(f)
                 && known_severity(f)
                 && !tiers.contains(severity_of(f).unwrap_or(""))
                 && (s.score as f64) >= effective_threshold
@@ -405,8 +411,10 @@ pub fn route_findings(
             && (!cfg.strict
                 || js_truthy(f.get("prescan").unwrap_or(&Value::Null))
                 || f.get("verifierStatus").and_then(Value::as_str) == Some("verified"));
+        // Поднятая судьёй (RFC 13) блокирует merge, поэтому в строке и ниже порога, и при strict.
+        let judged_inline = s.inlineable && judge_promoted(f);
         s.promoted = promoted.contains(&s.index);
-        s.route = if block_inline || s.promoted { "inline" } else { "sticky" };
+        s.route = if block_inline || judged_inline || s.promoted { "inline" } else { "sticky" };
     }
     scored
 }
@@ -456,6 +464,7 @@ pub fn finding_block(f: &Value) -> String {
         }
         _ => String::new(),
     };
+    let judged = judge_note(f).map(|note| format!("\n\n<sub>{note}</sub>")).unwrap_or_default();
     let sug = if js_truthy(f.get("suggestion").unwrap_or(&Value::Null)) {
         format!("\n\n```suggestion\n{}\n```", js_to_string(f.get("suggestion").unwrap()))
     } else {
@@ -465,7 +474,7 @@ pub fn finding_block(f: &Value) -> String {
         Some(v) if js_truthy(v) => js_to_string(v),
         _ => String::new(),
     };
-    format!("{head}\n\n{body}{sug}{why}{raised}")
+    format!("{head}\n\n{body}{sug}{why}{raised}{judged}")
 }
 
 #[derive(Debug, Serialize)]
