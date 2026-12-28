@@ -51,9 +51,9 @@ last_updated: 2026-12-26
   ([RFC 13](proposals/13-gate-judge.md)), которому скор нужен у каждой находки.
 - feat: футер sticky хранит номер прогона по PR (`runIndex`) и возраст находки: `seen` — в скольких
   прогонах подряд она стоит на том же коде, `firstSeenSha` — где появилась. Поля добавлены, футер
-  прошлых версий читается; на отчёт и гейт они пока не влияют. Возраст требует бинаря `history`.
+  прошлых версий читается; на гейт влияют только через судью. Возраст требует бинаря `history`.
 - feat: `buildJudgeDossier` и `applyJudgeVerdict` — вход судьи гейта и применение его вердикта в
-  коридоре ([RFC 13](proposals/13-gate-judge.md)). Пайплайн их пока не вызывает, гейт прежний.
+  коридоре ([RFC 13](proposals/13-gate-judge.md)). `npm run eval` проверяет его тремя кейсами.
 - feat: вызов модели судьи — `createJudgeRunner` (`engine.judgeGate`), промпт в `rust/src/gate_judge.rs`,
   вставка профиля `prompts.judgeExtra`. Настройки — `REVIEW_JUDGE*`.
 - feat: стадия судьи между гейтом и маршрутом. По умолчанию выключена (`REVIEW_JUDGE=0`); `shadow`
