@@ -405,7 +405,7 @@ const rawProfiles = [
     sarifRulePrefix: ' ',
     repositoryUri: 'https://x/y',
     layout: { appDir: '././app//', layerDirs: 'not-an-array', sensitive: '(?:^|/)ops/' },
-    prompts: { advisorExtra: '  A  ', verifierExtra: 5, aggregatorExtra: '' },
+    prompts: { advisorExtra: '  A  ', verifierExtra: 5, aggregatorExtra: '', judgeExtra: ' J ' },
   }],
   ['astgrep mixed', {
     astgrep: {

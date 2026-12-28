@@ -7,6 +7,9 @@
 //!      подтверждённые minor;
 //!   3. ответ, который не разобрать, оставляет детерминированный исход.
 //!
+//! Промпт судьи живёт здесь, рядом с рельсами, которые он описывает, и больше нигде: JS-копии
+//! промптов заморожены (RFC 20), а без этого бинаря судья не работает вовсе.
+//!
 //! Находки, блокеры и кластеры адресуются индексами в исходном наборе — это же `id` в досье.
 
 use std::collections::{BTreeSet, HashMap};
@@ -15,6 +18,7 @@ use serde_json::{json, Map, Value};
 
 use crate::actionability::SIGNALS;
 use crate::findings::{js_collapse_whitespace, js_truthy};
+use crate::prompt::{fence_escape, prompt_extra, UNTRUSTED_INPUT};
 
 const TITLE_MAX: usize = 200;
 const BODY_MAX: usize = 240;
@@ -203,6 +207,89 @@ pub fn build_dossier(gate: &Gate, limits: Limits, max_findings: usize, run_index
         "truncated": gate.findings.len() - findings.len(),
         "findings": findings,
     })
+}
+
+const JUDGE_ROLE: &str = r#"You are the gate judge: the last step of an automated code review. The review is finished and a fixed
+rule has already decided whether this pull request may be merged. You see every finding at once and
+the history of earlier runs, which that rule does not weigh. Decide whether its outcome stands.
+You do not see the code. Weigh the recorded evidence; do not guess what the code does."#;
+
+const JUDGE_INPUT: &str = r#"<input_fields>
+The user message holds one JSON object:
+- runIndex — number of this run on the PR; runs — earlier full runs (counts by severity, blocked, how
+  many findings were added and gone);
+- verdict — the outcome of the fixed rule: wouldBlock and the ids of the blockers;
+- blockOn — severities that can block; thresholds — the limits used in <limits>;
+- truncated — how many findings were left out of the list; blockers are never left out;
+- findings — id, file, line, title, a one-line body, and the fields below. An absent field means no or
+  unknown.
+  - severity — a label chosen by a model. The same defect may be labelled major in one run and minor
+    in the next, so do not rely on the label alone.
+  - actionabilityScore — how provable the finding is, not how important; signals lists what the score
+    is made of.
+  - prescan — reported by a linter rule, not by a model; prescanBlock — that rule is set to block.
+  - verifierStatus — verified: an independent model confirmed the defect in the code; downgraded: real
+    but not merge-blocking; unverified, overflow, unavailable: nobody checked it, which is evidence
+    neither for nor against it.
+  - refutationStatus — the jury's check of the first-pass claims, weaker than the verifier.
+  - seenCount — how many runs in a row the finding has stood on the same code. The author has seen it
+    and left it: that can mean a false alarm as well as a neglected defect.
+  - isBlocker — belongs to a group of findings that blocks now; blockerId names the group; isHard —
+    the group has independent confirmation.
+</input_fields>"#;
+
+const JUDGE_DECISION: &str = r#"<decision>
+Keep the outcome of the fixed rule unless the findings give a concrete reason to change it.
+- release — stop a blocker from blocking. Use it when its own title and body describe a preference, a
+  guess or a problem that would not harm users, data or security if merged. A missing verifier check
+  alone is not a reason.
+- promote — make a finding block although its label does not. Use it when the described consequence is
+  one that must not reach users: lost or corrupted data, an access or money error, a crash on ordinary
+  input; or when several confirmed small findings in one file together show that the change is not
+  ready.
+Style, naming, documentation and missing tests never justify promote.
+</decision>"#;
+
+const JUDGE_LIMITS: &str = r#"<limits>
+Code checks your answer and discards whatever breaks these limits:
+- a group with isHard cannot be released, however many runs it has stood;
+- promote is accepted only for a finding with prescan, or with actionabilityScore of at least
+  <<PROMOTE_MIN>>, or in a file with at least <<MINOR_QUORUM>> minor or nit findings that carry one of
+  the signals <<CONFIRMING>>;
+- you can only name ids from the list. New findings are not accepted;
+- releasing one id of a blocking group releases the whole group.
+</limits>"#;
+
+const JUDGE_OUTPUT: &str = r#"<output_format>
+Respond with a single JSON object inside a ```json fence:
+{
+  "decision": "block" | "pass",
+  "reason": "1–2 sentences: what decided it",
+  "release": [{ "id": 3, "why": "one sentence" }],
+  "promote": [{ "id": 7, "why": "one sentence" }]
+}
+decision is the final outcome after your changes: block when at least one blocker stays or a finding is
+promoted, pass when none does. To pass a PR that has blockers, name every one of them in release. With
+decision pass, promote must be empty. Use empty lists when you change nothing. Write reason and why in
+plain, concise English: they are shown to the author of the PR.
+</output_format>"#;
+
+/// Сообщения для модели судьи. `extra` — вставка профиля `prompts.judgeExtra`.
+pub fn judge_messages(dossier: &Value, extra: &str) -> Vec<Value> {
+    let limit = |key: &str| dossier.pointer(&format!("/thresholds/{key}")).unwrap_or(&Value::Null).to_string();
+    let limits = JUDGE_LIMITS
+        .replace("<<PROMOTE_MIN>>", &limit("promoteMin"))
+        .replace("<<MINOR_QUORUM>>", &limit("minorQuorum"))
+        .replace("<<CONFIRMING>>", &CONFIRMING.join(", "));
+    let extra = prompt_extra(extra);
+    let system = [JUDGE_ROLE, JUDGE_INPUT, JUDGE_DECISION, &limits, extra.trim_end(), UNTRUSTED_INPUT, JUDGE_OUTPUT]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    // Текст находок пишет модель, цитируя код PR: ``` внутри закрыл бы блок раньше времени.
+    let user = format!("## Review result\n```json\n{}\n```", fence_escape(&dossier.to_string()));
+    vec![json!({ "role": "system", "content": system }), json!({ "role": "user", "content": user })]
 }
 
 struct Entry<'a> {
