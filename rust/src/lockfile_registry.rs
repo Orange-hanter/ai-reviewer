@@ -227,8 +227,9 @@ pub fn classify(value: &str, allowed: &HashSet<String>, lock_dir: &str) -> Optio
 /// Класс спецификации; внешний None — строка с неё не начинается.
 fn classify_spec(s: &str, allowed: &HashSet<String>, lock_dir: &str) -> Option<Option<Bad>> {
     // SCP раньше URL: `git@host:x#https://registry…` — это git.
+    // Путь может начинаться с цифры: для менеджера `git@host:22/x` — путь, а не порт.
     let scp_path = SCP.find(s).and_then(|m| s[m.end()..].chars().next());
-    if scp_path.is_some_and(|c| !js_is_whitespace(c) && !c.is_ascii_digit()) {
+    if scp_path.is_some_and(|c| !js_is_whitespace(c)) {
         return Some(Some((Kind::Git, "git@host:path".into())));
     }
     if let Some(scheme) = URL_START.find(s) {
@@ -437,6 +438,14 @@ mod tests {
             "@@ -1 +99999999999999999999999 @@\n+x \"https://evil.example/a\"\n+😀\n+\n\n@@ -1 +18446744073709551615 @@\n+git@é.x:я",
         );
         assert_eq!(found, ["lockfile: пакет ставится не из разрешённого реестра — evil.example"]);
+    }
+
+    #[test]
+    fn scp_path_may_start_with_a_digit() {
+        let git = ["lockfile: пакет ставится из git/хостинга кода — git@host:path"];
+        assert_eq!(titles("package-lock.json", "+\"version\": \"git@evil.example:123/evil.git\","), git);
+        assert_eq!(titles("yarn.lock", "+\"x@git@evil.example:1\":"), git);
+        assert!(titles("yarn.lock", "+left-pad@1.3.0:\n+\"left-pad@npm:1.3.0\":").is_empty());
     }
 
     #[test]
