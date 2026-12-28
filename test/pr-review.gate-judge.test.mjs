@@ -7,8 +7,8 @@ import { existsSync } from 'node:fs';
 import { defaultRustBin } from '../lib/rust-bin.mjs';
 
 const {
-  applyJudgeVerdict, buildJudgeDossier, buildJudgeMessages, createReviewEngine, loadReviewConfig, normalizeProfile,
-  judgeHasChoice, resolveBlockers, setProfile,
+  applyJudgeVerdict, buildJudgeDossier, buildJudgeMessages, createReviewEngine, getProfile, judgeHasChoice,
+  loadReviewConfig, normalizeProfile, resolveBlockers, setProfile,
 } = await import('../index.mjs');
 const { ACTIONABILITY_SIGNALS } = await import('../lib/actionability.mjs');
 
@@ -252,7 +252,9 @@ test('промпт: пороги из досье, досье целиком в �
 for (const forceJs of [false, true]) {
   test(`промпт: judgeExtra доезжает из профиля${forceJs ? ' и без Rust-конфига' : ''}`, (t) => {
     const was = process.env.AI_REVIEWER_CONFIG_FORCE_JS;
+    const profile = getProfile();
     t.after(() => {
+      setProfile(profile);
       if (was === undefined) delete process.env.AI_REVIEWER_CONFIG_FORCE_JS;
       else process.env.AI_REVIEWER_CONFIG_FORCE_JS = was;
     });
