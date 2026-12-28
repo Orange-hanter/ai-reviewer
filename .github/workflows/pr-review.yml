@@ -207,6 +207,9 @@ jobs:
           REVIEW_VERIFIER_MODEL: mistralai/mistral-5-flash
           REVIEW_VERIFIER_FALLBACK_MODEL: openai/gpt-6-luna
           REVIEW_VERIFIER_STRICT: '1'
+          # Судья гейта в тени (RFC 13, GATE-024): решение видно в sticky и артефактах, merge решает
+          # прежний гейт. Копим прогоны для выбора дефолта. Модель — verifier'а.
+          REVIEW_JUDGE: shadow
           REVIEW_ROUTER: '1'
           REVIEW_PRESCAN: '0'
           GRAPHIFY_BIN: ${{ runner.temp }}/graphify-venv/bin/graphify

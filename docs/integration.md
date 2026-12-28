@@ -110,7 +110,8 @@ prescan выключен (нет eslint, ast-grep ruleset под TypeScript), bl
 graphify. Провайдер — OpenRouter (секрет `OPENROUTER_API_KEY`), ростер — как у потребителя
 Orakul ([examples/consumers/orakul](../examples/consumers/orakul/README.md)), кроме verifier'а:
 `xiaomi/mimo-v2.6-pro` с запасным `openai/gpt-6-luna`. С 2026-11-02, после таймаутов агрегатора
-на Ollama Cloud. Без секрета job пропускает ревью с
+на Ollama Cloud. Судья гейта здесь в тени (`REVIEW_JUDGE: shadow`): копим прогоны для выбора
+дефолта (RFC 13). Без секрета job пропускает ревью с
 предупреждением. PR из форков
 и черновики не ревьюятся.
 
