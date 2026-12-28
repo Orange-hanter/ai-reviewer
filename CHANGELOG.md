@@ -3,12 +3,26 @@ type: journal
 status: active
 owner: ai-reviewer
 source_of_truth: true
-last_updated: 2026-12-26
+last_updated: 2026-12-28
 ---
 
 # Changelog
 
 ## Unreleased
+
+## 0.10.0 — судья гейта, история находок, модули вокруг гейта на Rust — 2026-12-28
+
+Пин потребителя — `v0.10.0`. Решение гейта по умолчанию прежнее: судья выключен. Namespace маркеров,
+контракты `swarm` и `structure` не менялись; футер sticky и экспорт (v5) расширены, поля не убраны.
+
+Проверить при обновлении:
+
+- нужны Rust-бинари релиза: судья, возраст находок и часть исправлений без них не работают;
+- потребитель артефакта, который сверяет версию, должен знать v5;
+- `layout.lintable` и `astgrep.scopes` профиля теперь разбирает крейт `regress`: регекс, который он не
+  принял, — ошибка prescan в логе прогона;
+- судью включайте с `REVIEW_JUDGE: shadow` ([integration.md](docs/integration.md)): решение видно в
+  sticky, merge решает прежний гейт.
 
 - feat: FP-фильтр (`fp-patterns`, `absent-path`), `blast-findings`, `context-window`, `triage`, `cost`,
   `icons`, `prompt-layout` и `swarm` работают на Rust; JS остаётся копией для запуска без бинарей
