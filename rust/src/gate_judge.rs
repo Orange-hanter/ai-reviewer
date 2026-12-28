@@ -462,9 +462,15 @@ pub fn judge_section(judge: &Value) -> String {
         (_, false) => "блокировать, но блокеров нет",
         _ => "блокировать",
     };
-    let shadow = if text(judge, "mode") == "shadow" { " Тень: решение не применено." } else { "" };
+    // В тени — условно: рядом sticky показывает блокеры, которые судья «снял бы», но не снял.
+    let shadow = text(judge, "mode") == "shadow";
+    let (released, promoted, note) = if shadow {
+        ("Снял бы блокеров", "поднял бы находок", " Тень: решение не применено.")
+    } else {
+        ("Снято блокеров", "поднято находок", "")
+    };
     let mut md = format!(
-        "\n> ⚖️ Судья гейта ({}): {decision}{} Снято блокеров {}, поднято находок {}.{shadow}\n",
+        "\n> ⚖️ Судья гейта ({}): {decision}{} {released} {}, {promoted} {}.{note}\n",
         one_line(text(judge, "model")),
         because(text(judge, "reason")),
         count("released"),
@@ -472,7 +478,8 @@ pub fn judge_section(judge: &Value) -> String {
     );
     if flag(judge, "blanketPass") {
         let run = judge.get("runIndex").and_then(Value::as_u64).map(|n| format!(" на прогоне {n}")).unwrap_or_default();
-        md.push_str(&format!("> Блокеры сняты{run} все разом, без причины по каждому.\n"));
+        let how = if shadow { "Снял бы блокеры" } else { "Блокеры сняты" };
+        md.push_str(&format!("> {how}{run} все разом, без причины по каждому.\n"));
     }
     let mut rails: Vec<(&str, usize)> = Vec::new();
     for v in judge.get("railViolations").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
@@ -566,7 +573,9 @@ mod tests {
             judge_section(&j)
         };
         assert_eq!(judge(json!({})), "\n> ⚖️ Судья гейта (m): пропустить — Шум. Снято блокеров 1, поднято находок 0.\n");
-        assert!(judge(json!({"mode": "shadow"})).contains("Тень: решение не применено."));
+        let shadow = judge(json!({"mode": "shadow", "blanketPass": true}));
+        assert!(shadow.contains("Снял бы блокеров 1, поднял бы находок 0. Тень: решение не применено."), "{shadow}");
+        assert!(shadow.contains("> Снял бы блокеры на прогоне 5 все разом"), "{shadow}");
         assert!(judge(json!({"judgeWouldBlock": true})).contains("пропустить, но блокеры остались"));
         assert!(judge(json!({"decision": "block"})).contains("блокировать, но блокеров нет"));
         assert!(judge(json!({"decision": "block", "judgeWouldBlock": true})).contains(": блокировать —"));
