@@ -296,6 +296,14 @@ const envCases = [
   ['verifier custom', {
     REVIEW_VERIFIER_MODEL: ' v-x ', REVIEW_VERIFIER_TEMPERATURE: '0.1', REVIEW_VERIFIER_MAX: '3',
   }, CLI_A],
+  ...['0', 'shadow', '1', 'on', 'junk', ''].map((v) => [`judge mode ${JSON.stringify(v)}`, { REVIEW_JUDGE: v }, CLI_A]),
+  ['judge custom', {
+    REVIEW_JUDGE: 'shadow', REVIEW_JUDGE_MODEL: ' j-x ', REVIEW_JUDGE_TEMPERATURE: '0.3', REVIEW_JUDGE_PROMOTE_MIN: '7',
+    REVIEW_JUDGE_MINOR_QUORUM: '3', REVIEW_JUDGE_MAX_FINDINGS: '10',
+  }, CLI_A],
+  ['judge наследует модель verifier\'а и порог inline', {
+    REVIEW_VERIFIER_MODEL: 'v-x', REVIEW_JUDGE_MODEL: ' ', REVIEW_ACTIONABILITY_MIN: '6', REVIEW_JUDGE_TEMPERATURE: '-1',
+  }, CLI_A],
   ['verifier off', { REVIEW_VERIFIER: '0' }, CLI_A],
   ['verifier strict off', { REVIEW_VERIFIER_STRICT: '0' }, CLI_A],
   ['router off', { REVIEW_ROUTER: '0' }, CLI_A],
