@@ -66,13 +66,22 @@ jobs:
             echo "::error::головы PR #$PR_NUMBER нет ни в одной ветке этого репозитория: PR из форка или его ветка удалена — ревью с секретами не запускаем"
             exit 1
           fi
+          # Фильтр джоба отсекает PR ботов: новая версия пакета из такого PR исполнилась бы с секретами.
+          if git log --format=%ae "origin/main..$PR_HEAD" | grep -qE '(dependabot|renovate)\[bot\]@'; then
+            echo "::error::в PR #$PR_NUMBER есть коммиты dependabot/renovate — ревью с секретами не запускаем"
+            exit 1
+          fi
           git checkout --quiet --detach "$PR_HEAD"
+          # Инструменты ставит workflow: закоммиченный в PR venv не должен сойти за готовый.
+          rm -rf .graphify app/node_modules
           echo "→ PR #$PR_NUMBER, код $PR_HEAD"
 
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: 'npm'
+          # Кэш ручного запуска попал бы в область main, откуда его берут все PR, а на диске — код PR.
+          cache: ${{ github.event_name != 'workflow_dispatch' && 'npm' || '' }}
+          package-manager-cache: false
           cache-dependency-path: app/package-lock.json
 
       - uses: actions/setup-python@v7
@@ -83,9 +92,9 @@ jobs:
       # .graphify/ gitignored и в CI отсутствует → ставим graphifyy из PyPI (пин версии), а не из
       # локального wheel. Нужны только update/affected (без fastembed/scipy — это extras для sem).
       # v2: инвалидирует venv с битым shebang после restore (self-hosted path drift).
-      - name: Cache graphify venv
+      - name: Restore graphify venv
         id: gfcache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: .graphify/venv
           key: gf-venv-${{ runner.os }}-py311-graphifyy-0.9.133-v1
@@ -105,6 +114,15 @@ jobs:
             fi
             install_graphify
           fi
+
+      # Сразу после установки, до любого кода PR. Ручной запуск кэш не пишет: он попал бы в область main.
+      - name: Save graphify venv
+        if: steps.gfcache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .graphify/venv
+          key: gf-venv-${{ runner.os }}-py311-graphifyy-0.9.133-v1
 
       # R6: eslint prescan + код-граф — независимы, гоняем параллельно (~15–40с экономии).
       # continue-on-error на шаге сборки: упавший граф ловит сам ревью — с REVIEW_BLAST_REQUIRED=1

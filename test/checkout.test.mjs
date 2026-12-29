@@ -3,7 +3,7 @@ import './helpers/reference-profile.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,19 +92,39 @@ test('шаблон потребителя: ручной запуск читае�
   git(repo, 'checkout', '-q', '--detach', sha.main);
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'fork');
   git(repo, 'update-ref', 'refs/pull/2/head', 'HEAD');
+  git(repo, 'checkout', '-q', '-b', 'deps', sha.main);
+  git(repo, '-c', 'user.name=d', 'commit', '-q', '--allow-empty', '-m', 'bump',
+    '--author', 'd <49699333+dependabot[bot]@users.noreply.github.com>');
+  git(repo, 'update-ref', 'refs/pull/3/head', 'HEAD');
+  git(repo, 'checkout', '-q', '-b', 'venv', sha.main);
+  mkdirSync(join(repo, '.graphify/venv'), { recursive: true });
+  writeFileSync(join(repo, '.graphify/venv/planted'), 'x');
+  git(repo, 'add', '-f', '.');
+  git(repo, 'commit', '-q', '-m', 'venv');
+  git(repo, 'update-ref', 'refs/pull/4/head', 'HEAD');
   git(repo, 'checkout', '-q', 'main');
   git(tmp, 'clone', '-q', `file://${repo}`, 'ci');
   const cwd = join(tmp, 'ci');
   const run = (pr) => {
-    git(cwd, 'checkout', '-q', 'main');
+    git(cwd, 'checkout', '-qf', 'main');
     const { status, stdout } = spawnSync('bash', ['-e', '-c', script], { cwd, env: { ...ENV, PR_NUMBER: pr }, encoding: 'utf8' });
     return { status, stdout, head: git(cwd, 'rev-parse', 'HEAD') };
   };
   assert.deepEqual([run('1').status, run('1').head], [0, sha.head]);
-  for (const bad of ['2', '1/merge']) {
+  assert.equal(run('4').status, 0);
+  assert.equal(existsSync(join(cwd, '.graphify')), false, 'venv из PR не должен сойти за готовый');
+  for (const bad of ['2', '3', '1/merge']) {
     const { status, stdout, head } = run(bad);
     assert.equal(status, 1, bad);
     assert.match(stdout, /::error::/);
     assert.equal(head, sha.main, 'отклонённый код не остаётся в рабочем каталоге');
   }
+});
+
+test('шаблон потребителя: ручной запуск не пишет кэш — он попал бы в область main', () => {
+  assert.doesNotMatch(template, /uses: actions\/cache@/, 'слитный cache сохраняет в конце джоба, после кода PR');
+  const saves = template.split('\n      - ').filter((s) => s.includes('actions/cache/save@'));
+  assert.equal(saves.length, 1);
+  assert.match(saves[0], /if: .*github\.event_name != 'workflow_dispatch'/);
+  assert.match(template, /cache: \$\{\{ github\.event_name != 'workflow_dispatch' && 'npm' \|\| '' \}\}/);
 });
