@@ -39,6 +39,13 @@ ops/ai-review/fixtures/                      # fixtures, выросшие из �
 ## 3. Workflow
 
 ```yaml
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Ручной запуск получает main, а дифф — из PR: шаг «Switch to PR code on manual run» проверяет, что
+      # PR не из форка, и переключает каталог на его код. Тело шага — в examples/ci/pr-review.yml.
+
       - name: Read pinned engine ref
         id: pin
         env:
