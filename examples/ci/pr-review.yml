@@ -44,9 +44,30 @@ jobs:
       (github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot')
 
     steps:
+      # Событие PR — merge-коммит PR, ручной запуск — main; на код PR его переключает следующий шаг.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # полный граф; теги не нужны, но дешевле не урезать
+
+      # Дифф движок берёт из PR, значит, и файлы на диске должны быть из него: на PR поверх
+      # другого PR ревью читало main без кода родителя и блокировало merge ложной находкой.
+      # Ручной запуск идёт мимо фильтра событий и получает секреты, поэтому код форка в рабочий каталог
+      # не попадает: переключаемся, только если голова PR есть в ветке этого репозитория. Проверка
+      # после чекаута не годится — шаги с `if: always()` выполнились бы и после отказа.
+      - name: Switch to PR code on manual run
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::pr_number — не номер PR"; exit 1; }
+          git fetch --quiet --no-tags origin "refs/pull/$PR_NUMBER/head"
+          PR_HEAD="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+          if [ -z "$(git branch -r --contains "$PR_HEAD" --list 'origin/*')" ]; then
+            echo "::error::головы PR #$PR_NUMBER нет ни в одной ветке этого репозитория: PR из форка или его ветка удалена — ревью с секретами не запускаем"
+            exit 1
+          fi
+          git checkout --quiet --detach "$PR_HEAD"
+          echo "→ PR #$PR_NUMBER, код $PR_HEAD"
 
       - uses: actions/setup-node@v7
         with:

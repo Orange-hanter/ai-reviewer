@@ -63,6 +63,7 @@ flowchart TB
 | `lib/router.mjs` | Классификация путей диффа и маршрут skip / light / full |
 | `lib/diff.mjs` | Парсинг diff, чанкинг, аннотация номеров строк |
 | `lib/context-window.mjs` | Окна контекста ±`REVIEW_CONTEXT_MARGIN` вокруг изменённых строк (advisors, жюри) и строк-кандидатов (verifier); короткий файл — целиком ([RFC 07](../proposals/07-windowed-file-context.md)) |
+| `lib/checkout.mjs` | Содержит ли рабочее дерево голову PR; если нет — предупреждение в логе и отчёте |
 | `lib/incremental.mjs` | Инкрементальный прогон: перенос находок файлов с неизменным входом модели (`REVIEW_INCREMENTAL`, [RFC 05](../proposals/05-incremental-review.md)) |
 | `lib/graphify.mjs` | `graphify affected` → blast-radius изменённых символов |
 | `rust/src/contract.rs` | Изменён ли символ в PR: `unchanged` / `added` / `body` / `signature` / `unknown` — отсев до blast-radius |

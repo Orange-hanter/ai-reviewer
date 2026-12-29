@@ -118,6 +118,23 @@ test('pipeline: critical с confidence≥0.8 → блок (exit 1), inline + sti
   assert.ok(calls.upsertSticky[0].includes('Merge заблокирован'));
 });
 
+test('pipeline: рабочее дерево не от этого PR → предупреждение в отчёте, решение гейта прежнее (REL-015)', async () => {
+  const head = 'b'.repeat(40);
+  const run = async (state) => {
+    const cfg = loadReviewConfig(ENV, { dryRun: false, repo: 'o/r', prNumber: 1 });
+    const { deps, calls } = mkDeps({ reviews: [criticalReview] });
+    deps.github.loadDiff = async () => ({ pr: { number: 1, title: 't', html_url: '' }, headSha: head, diff: CODE_DIFF });
+    deps.checkoutHasHead = async (sha) => { assert.equal(sha, head); return state; };
+    return { code: await createReviewPipeline(cfg, deps).run(), sticky: calls.upsertSticky[0] };
+  };
+  const wrong = await run({ ok: false, head: 'a'.repeat(40) });
+  assert.match(wrong.sticky, /Рабочее дерево не от этого PR: HEAD `aaaaaaa` не содержит `bbbbbbb`/);
+  assert.equal(wrong.code, 1);
+  const right = await run({ ok: true, head });
+  assert.doesNotMatch(right.sticky, /Рабочее дерево/);
+  assert.equal(right.code, 1);
+});
+
 test('pipeline: «модуля нет» о файле из дерева репозитория вне PR → снят как FP, merge не блокирует', async () => {
   const absent = {
     ...criticalReview,

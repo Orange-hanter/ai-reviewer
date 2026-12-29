@@ -8,6 +8,7 @@ import { emitBlastRadiusFindings } from './lib/blast-findings.mjs';
 import { createPromptBuilder, buildChangedFilesSection } from './lib/prompt.mjs';
 import { createGraphifyClient, blastUnavailableReason } from './lib/graphify.mjs';
 import { createGithubClient } from './lib/github.mjs';
+import { checkoutHasHead, checkoutNote } from './lib/checkout.mjs';
 import { withIcons } from './lib/icons.mjs';
 import { createReviewEngine } from './lib/engine.mjs';
 import { resolveBlockers, raiseAccessFindings, createFindingsFormatter, filterFalsePositiveFindings, filterStalePriorFindings, attachFingerprints } from './lib/findings.mjs';
@@ -627,6 +628,8 @@ export function createReviewPipeline(cfg, deps = {}) {
   const readOutside = deps.readOutsideFile ?? ((path, opts) => readOutsideFile(path, log, opts));
   // Строки файла рабочего дерева для карточек символов (RFC 14); в тестах — подмена.
   const readLines = deps.readLines ?? createLineReader();
+  // Тот ли код лежит на диске, что и в диффе PR (REL-015).
+  const checkoutState = deps.checkoutHasHead ?? checkoutHasHead;
 
   async function finishObs(obs, data) {
     if (!obs?.enabled) return;
@@ -691,6 +694,7 @@ export function createReviewPipeline(cfg, deps = {}) {
 
       let pr = { number: cfg.github.prNumber, title: '(local diff)', html_url: '' };
       let headSha = '';
+      let wrongCheckout = '';
       let diff;
 
       if (diffFile) {
@@ -705,6 +709,8 @@ export function createReviewPipeline(cfg, deps = {}) {
         headSha = loaded.headSha;
         diff = loaded.diff;
         log(`PR #${pr.number} «${pr.title}» · дифф ${diff.length} байт · head ${headSha.slice(0, 7)}`);
+        wrongCheckout = checkoutNote(await checkoutState(headSha), headSha);
+        if (wrongCheckout) log(`⚠️ ${wrongCheckout}`);
       }
 
       if (!diff.trim()) die('пустой дифф');
@@ -1158,7 +1164,7 @@ export function createReviewPipeline(cfg, deps = {}) {
         log(`⏱ тайм-бюджет: ${skippedChunks} из ${chunks.length} чанков пропущены — отчёт частичный`);
         obs.logEvent('time_budget', { skippedChunks, totalChunks: chunks.length, budgetMs: limits.timeBudgetMs });
       }
-      const note = [note0, skippedChunks
+      const note = [wrongCheckout, note0, skippedChunks
         ? `⏱ Тайм-бюджет исчерпан: ${skippedChunks} из ${chunks.length} частей не ревьюились — охват частичный, перезапустите ревью.`
         : ''].filter(Boolean).join(' ');
       const ok = reviews.filter((r) => !r.error);
