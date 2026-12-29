@@ -59,6 +59,14 @@ test('головы PR в полном клоне нет вовсе — расх�
   assert.equal((await checkoutHasHead('a'.repeat(40), { cwd: repo })).ok, false);
 });
 
+test('сбой git при проверке истории — судить не по чему', async () => {
+  const exec = async (cmd, args) => {
+    if (args.includes('merge-base')) throw Object.assign(new Error('fatal'), { code: 128 });
+    return { stdout: git(repo, ...args.slice(2)) };
+  };
+  assert.deepEqual(await checkoutHasHead(sha.head, { cwd: repo, exec }), { ok: null, head: sha.main });
+});
+
 test('мелкий клон: merge-коммит узнаётся по родителям, иначе судить не по чему', async () => {
   git(repo, 'branch', '-f', 'merged', sha.merge);
   git(tmp, 'clone', '-q', '--depth', '1', '--branch', 'merged', `file://${repo}`, 'shallow');
@@ -122,7 +130,8 @@ esac
     const { status, stdout } = spawnSync('bash', ['-e', '-c', script], { cwd, env: { ...env, PR_NUMBER: pr }, encoding: 'utf8' });
     return { status, stdout, head: git(cwd, 'rev-parse', 'HEAD') };
   };
-  assert.deepEqual([run('1').status, run('1').head], [0, sha.head]);
+  const good = run('1');
+  assert.deepEqual([good.status, good.head], [0, sha.head]);
   assert.equal(run('4').status, 0);
   assert.equal(existsSync(join(cwd, '.graphify')), false, 'venv из PR не должен сойти за готовый');
   for (const bad of ['2', '3', '5', '1/merge']) {
