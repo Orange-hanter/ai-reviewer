@@ -92,10 +92,8 @@ test('шаблон потребителя: ручной запуск читае�
   git(repo, 'checkout', '-q', '--detach', sha.main);
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'fork');
   git(repo, 'update-ref', 'refs/pull/2/head', 'HEAD');
-  git(repo, 'checkout', '-q', '-b', 'deps', sha.main);
-  git(repo, '-c', 'user.name=d', 'commit', '-q', '--allow-empty', '-m', 'bump',
-    '--author', 'd <49699333+dependabot[bot]@users.noreply.github.com>');
-  git(repo, 'update-ref', 'refs/pull/3/head', 'HEAD');
+  git(repo, 'update-ref', 'refs/pull/3/head', sha.head);
+  git(repo, 'update-ref', 'refs/pull/5/head', sha.head);
   git(repo, 'checkout', '-q', '-b', 'venv', sha.main);
   mkdirSync(join(repo, '.graphify/venv'), { recursive: true });
   writeFileSync(join(repo, '.graphify/venv/planted'), 'x');
@@ -105,15 +103,29 @@ test('шаблон потребителя: ручной запуск читае�
   git(repo, 'checkout', '-q', 'main');
   git(tmp, 'clone', '-q', `file://${repo}`, 'ci');
   const cwd = join(tmp, 'ci');
+  // API вместо сети: PR 3 открыл бот, на PR 5 API не отвечает.
+  mkdirSync(join(tmp, 'bin'));
+  writeFileSync(join(tmp, 'bin/curl'), `#!/usr/bin/env bash
+case "\${!#}" in
+  https://api.test/repos/o/r/pulls/3) echo '{"user":{"type":"Bot"},"head":{"user":{"type":"User"}}}' ;;
+  https://api.test/repos/o/r/pulls/5) exit 22 ;;
+  https://api.test/repos/o/r/pulls/*) echo '{"user":{"type":"User"}}' ;;
+  *) exit 3 ;;
+esac
+`, { mode: 0o755 });
+  const env = {
+    ...ENV, PATH: `${join(tmp, 'bin')}:${ENV.PATH}`,
+    GITHUB_API_URL: 'https://api.test', GITHUB_REPOSITORY: 'o/r', GH_TOKEN: 't',
+  };
   const run = (pr) => {
     git(cwd, 'checkout', '-qf', 'main');
-    const { status, stdout } = spawnSync('bash', ['-e', '-c', script], { cwd, env: { ...ENV, PR_NUMBER: pr }, encoding: 'utf8' });
+    const { status, stdout } = spawnSync('bash', ['-e', '-c', script], { cwd, env: { ...env, PR_NUMBER: pr }, encoding: 'utf8' });
     return { status, stdout, head: git(cwd, 'rev-parse', 'HEAD') };
   };
   assert.deepEqual([run('1').status, run('1').head], [0, sha.head]);
   assert.equal(run('4').status, 0);
   assert.equal(existsSync(join(cwd, '.graphify')), false, 'venv из PR не должен сойти за готовый');
-  for (const bad of ['2', '3', '1/merge']) {
+  for (const bad of ['2', '3', '5', '1/merge']) {
     const { status, stdout, head } = run(bad);
     assert.equal(status, 1, bad);
     assert.match(stdout, /::error::/);

@@ -58,17 +58,21 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::pr_number — не номер PR"; exit 1; }
+          # То же условие, что в фильтре джоба: новая версия пакета из PR бота исполнилась бы с секретами.
+          # Нет ответа API — тип пустой, и это тоже отказ.
+          AUTHOR_TYPE="$(curl -fsS --max-time 30 --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -r '.user.type // empty' || true)"
+          if [ "$AUTHOR_TYPE" != User ]; then
+            echo "::error::автор PR #$PR_NUMBER — не человек (тип: ${AUTHOR_TYPE:-не получен}) — ревью с секретами не запускаем"
+            exit 1
+          fi
           git fetch --quiet --no-tags origin "refs/pull/$PR_NUMBER/head"
           PR_HEAD="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
           if [ -z "$(git branch -r --contains "$PR_HEAD" --list 'origin/*')" ]; then
             echo "::error::головы PR #$PR_NUMBER нет ни в одной ветке этого репозитория: PR из форка или его ветка удалена — ревью с секретами не запускаем"
-            exit 1
-          fi
-          # Фильтр джоба отсекает PR ботов: новая версия пакета из такого PR исполнилась бы с секретами.
-          if git log --format=%ae "origin/main..$PR_HEAD" | grep -qE '(dependabot|renovate)\[bot\]@'; then
-            echo "::error::в PR #$PR_NUMBER есть коммиты dependabot/renovate — ревью с секретами не запускаем"
             exit 1
           fi
           git checkout --quiet --detach "$PR_HEAD"
